@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -11,35 +10,56 @@ import 'music_panels.dart';
 import 'music_player.dart';
 import 'track.dart';
 
+const _recentlyPlayed = '最近播放';
+
+enum MusicPalette {
+  coral('珊瑚红', Color(0xffd45e53)),
+  sky('天蓝', Color(0xff247cbc)),
+  teal('松石绿', Color(0xff008675)),
+  lavender('薰衣草紫', Color(0xff795bbd)),
+  amber('琥珀金', Color(0xffaa6e12));
+
+  const MusicPalette(this.label, this.seed);
+  final String label;
+  final Color seed;
+}
+
 class AppModel extends ChangeNotifier {
   AppModel(this.player, this.library, this.api);
   final MusicPlayer player;
   final MusicLibrary library;
   final BiliClient api;
-  bool coral = false;
-  Map<String, int> _systemSeeds = const {};
+  MusicPalette _palette = MusicPalette.coral;
+  ThemeMode _themeMode = ThemeMode.dark;
+  MusicPalette get palette => _palette;
+  ThemeMode get themeMode => _themeMode;
   SharedPreferencesAsync get preferences => library.preferences;
 
   Future<void> restore() async {
-    coral = await preferences.getBool('theme_coral') ?? false;
-    try {
-      _systemSeeds =
-          await platform.invokeMapMethod<String, int>('materialSeeds') ??
-          const {};
-    } on MissingPluginException {
-      _systemSeeds = const {};
-    }
+    final paletteName = await preferences.getString('theme_palette');
+    _palette =
+        MusicPalette.values
+            .where((item) => item.name == paletteName)
+            .firstOrNull ??
+        MusicPalette.coral;
+    _themeMode = await preferences.getBool('theme_dark') == false
+        ? ThemeMode.light
+        : ThemeMode.dark;
   }
 
-  Color? systemSeed(Brightness brightness) {
-    final seed = _systemSeeds[brightness.name];
-    return seed == null ? null : Color(seed);
-  }
-
-  Future<void> changeTheme(bool value) async {
-    coral = value;
+  Future<void> changePalette(MusicPalette value) async {
+    if (_palette == value) return;
+    _palette = value;
     notifyListeners();
-    await preferences.setBool('theme_coral', value);
+    await preferences.setString('theme_palette', value.name);
+  }
+
+  Future<void> changeBrightness(bool dark) async {
+    final mode = dark ? ThemeMode.dark : ThemeMode.light;
+    if (_themeMode == mode) return;
+    _themeMode = mode;
+    notifyListeners();
+    await preferences.setBool('theme_dark', dark);
   }
 
   Future<void> storeSession(String cookie) async {
@@ -228,7 +248,7 @@ class LibraryScreen extends StatelessWidget {
               child: ListTile(
                 contentPadding: const EdgeInsets.all(12),
                 leading: Cover(track: data.history.first, size: 60),
-                title: const Text('上次播放'),
+                title: const Text(_recentlyPlayed),
                 subtitle: Text(
                   data.history.first.title,
                   maxLines: 1,
@@ -257,7 +277,7 @@ class LibraryScreen extends StatelessWidget {
                 ),
                 _entry(
                   context,
-                  '最近播放',
+                  _recentlyPlayed,
                   '${data.history.length} 首歌曲',
                   Icons.history_rounded,
                   LibraryList.history,
@@ -405,7 +425,7 @@ class _LibraryTracksState extends State<LibraryTracks> {
             .firstOrNull;
         final (title, tracks) = switch (widget.list) {
           LibraryList.favorites => ('我喜欢的音乐', data.favorites),
-          LibraryList.history => ('最近播放', data.history),
+          LibraryList.history => (_recentlyPlayed, data.history),
           LibraryList.downloads => (
             '离线缓存',
             library.cached.map((entry) => entry.track).toList(),

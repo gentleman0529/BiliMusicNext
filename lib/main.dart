@@ -36,11 +36,8 @@ class MusicApp extends StatelessWidget {
   final AppModel model;
 
   ThemeData _theme(Brightness brightness) {
-    final seed = model.coral
-        ? const Color(0xffd45e53)
-        : model.systemSeed(brightness) ?? const Color(0xff42668a);
     final scheme = ColorScheme.fromSeed(
-      seedColor: seed,
+      seedColor: model.palette.seed,
       brightness: brightness,
     );
     return ThemeData(useMaterial3: true, colorScheme: scheme);
@@ -54,6 +51,7 @@ class MusicApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       theme: _theme(Brightness.light),
       darkTheme: _theme(Brightness.dark),
+      themeMode: model.themeMode,
       home: MusicHome(model: model),
     ),
   );

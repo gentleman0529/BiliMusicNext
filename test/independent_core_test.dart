@@ -5,10 +5,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:bili_music_next/bili_client.dart';
 import 'package:bili_music_next/lyrics.dart';
+import 'package:bili_music_next/main.dart';
 import 'package:bili_music_next/music_library.dart';
+import 'package:bili_music_next/music_player.dart';
 import 'package:bili_music_next/music_screens.dart';
 import 'package:bili_music_next/shuffle_cycle.dart';
 import 'package:bili_music_next/track.dart';
@@ -19,6 +22,42 @@ const track = Track(
   aid: 170001,
   title: '第一首',
 );
+
+class _MemoryPreferences implements SharedPreferencesAsync {
+  final values = <String, Object>{};
+
+  @override
+  Future<String?> getString(String key) async => values[key] as String?;
+
+  @override
+  Future<bool?> getBool(String key) async => values[key] as bool?;
+
+  @override
+  Future<void> setString(String key, String value) async {
+    values[key] = value;
+  }
+
+  @override
+  Future<void> setBool(String key, bool value) async {
+    values[key] = value;
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
+class _IdlePlayer implements MusicPlayer {
+  @override
+  final changed = ValueNotifier<int>(0);
+  @override
+  Track? get now => null;
+  @override
+  int get quality => 30280;
+  @override
+  bool get roaming => false;
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
 
 void main() {
   test('旧版导入保留收藏顺序及分 P，导出不携带账号凭据', () {
@@ -134,5 +173,40 @@ void main() {
     await tester.tap(find.text('1'));
     await tester.tap(find.text('第一首'));
     expect(events, ['play', 'detail']);
+  });
+
+  testWidgets('保留同名最近播放入口并记住手动配色和明暗', (tester) async {
+    final settings = _MemoryPreferences();
+    final library = MusicLibrary(settings);
+    final player = _IdlePlayer();
+    final api = BiliClient(
+      client: MockClient((_) async => http.Response('', 404)),
+    );
+    final model = AppModel(player, library, api);
+    await model.restore();
+    await library.import(const LibraryData(history: [track]));
+    await tester.pumpWidget(MusicApp(model: model));
+    expect(find.text('最近播放'), findsNWidgets(2));
+    expect(find.byTooltip('继续播放'), findsOneWidget);
+    expect(model.palette, MusicPalette.coral);
+
+    await tester.tap(find.text('设置'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('主题配色'));
+    await tester.pumpAndSettle();
+    expect(find.byType(RadioListTile<MusicPalette>), findsNWidgets(5));
+    await tester.tap(find.text('松石绿'));
+    await tester.pumpAndSettle();
+    expect(model.palette, MusicPalette.teal);
+
+    await tester.tap(find.text('深色模式'));
+    await tester.pumpAndSettle();
+    final context = tester.element(find.text('主题配色'));
+    expect(Theme.of(context).brightness, Brightness.light);
+
+    final reopened = AppModel(player, library, api);
+    await reopened.restore();
+    expect(reopened.palette, MusicPalette.teal);
+    expect(reopened.themeMode, ThemeMode.light);
   });
 }

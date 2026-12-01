@@ -883,12 +883,21 @@ class SettingsScreen extends StatelessWidget {
           ),
         ),
         const _Group('外观与播放'),
+        ListTile(
+          leading: const Icon(Icons.palette_outlined),
+          title: const Text('主题配色'),
+          subtitle: Text(model.palette.label),
+          trailing: CircleAvatar(
+            radius: 11,
+            backgroundColor: model.palette.seed,
+          ),
+          onTap: () => _pickPalette(context),
+        ),
         SwitchListTile(
-          value: model.coral,
-          onChanged: model.changeTheme,
-          secondary: const Icon(Icons.palette_outlined),
-          title: const Text('珊瑚红'),
-          subtitle: const Text('关闭时跟随系统配色'),
+          value: model.themeMode == ThemeMode.dark,
+          onChanged: model.changeBrightness,
+          secondary: const Icon(Icons.dark_mode_outlined),
+          title: const Text('深色模式'),
         ),
         ListTile(
           leading: const Icon(Icons.graphic_eq_rounded),
@@ -945,6 +954,38 @@ class SettingsScreen extends StatelessWidget {
       ],
     ),
   );
+
+  Future<void> _pickPalette(BuildContext context) async {
+    final choice = await showModalBottomSheet<MusicPalette>(
+      context: context,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (sheet) => SafeArea(
+        child: SingleChildScrollView(
+          child: RadioGroup<MusicPalette>(
+            groupValue: model.palette,
+            onChanged: (value) => Navigator.pop(sheet, value),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const ListTile(title: Text('主题配色')),
+                for (final item in MusicPalette.values)
+                  RadioListTile<MusicPalette>(
+                    value: item,
+                    title: Text(item.label),
+                    secondary: CircleAvatar(
+                      radius: 12,
+                      backgroundColor: item.seed,
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+    if (choice != null) await model.changePalette(choice);
+  }
 
   Future<void> _import(BuildContext context) async {
     try {

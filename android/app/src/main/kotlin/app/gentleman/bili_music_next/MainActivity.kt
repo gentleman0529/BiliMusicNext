@@ -2,7 +2,6 @@ package app.gentleman.bili_music_next
 
 import android.app.Activity
 import android.content.Intent
-import android.os.Build
 import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.plugin.common.MethodChannel
@@ -33,12 +32,6 @@ class MainActivity : AudioServiceActivity() {
                     }
                     "importLibrary" -> openFile(false, null, result)
                     "exportLibrary" -> openFile(true, method.arguments as? String, result)
-                    "materialSeeds" -> {
-                        result.success(if (Build.VERSION.SDK_INT < 31) null else mapOf(
-                            "light" to getColor(android.R.color.system_accent1_600),
-                            "dark" to getColor(android.R.color.system_accent1_300)
-                        ))
-                    }
                     else -> result.notImplemented()
                 }
             }
