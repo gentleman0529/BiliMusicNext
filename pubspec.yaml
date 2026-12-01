@@ -1,0 +1,28 @@
+name: bili_music_next
+description: Independent Android music player with a Material 3 interface.
+publish_to: none
+version: 0.1.0+1
+
+environment:
+  sdk: ^3.13.4
+
+dependencies:
+  flutter:
+    sdk: flutter
+  audio_service: ^0.18.19
+  audio_session: ^0.2.2
+  crypto: ^3.0.7
+  http: ^1.6.0
+  just_audio: ^0.10.5
+  path_provider: ^2.1.6
+  qr_flutter: ^4.1.0
+  shared_preferences: ^2.5.6
+  url_launcher: ^6.3.3
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true

@@ -1,0 +1,1127 @@
+import 'dart:async';
+
+import 'package:flutter/material.dart';
+import 'package:qr_flutter/qr_flutter.dart';
+
+import 'bili_client.dart';
+import 'lyrics.dart';
+import 'music_library.dart';
+import 'music_player.dart';
+import 'music_screens.dart';
+import 'track.dart';
+
+Future<void> showTrackActions(
+  BuildContext context,
+  AppModel model,
+  Track track, {
+  Future<void> Function()? onRemove,
+}) async {
+  final selected = await showModalBottomSheet<String>(
+    context: context,
+    showDragHandle: true,
+    useSafeArea: true,
+    builder: (sheet) => SingleChildScrollView(
+      child: SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ListTile(
+              leading: Cover(track: track),
+              title: Text(track.title),
+              subtitle: Text(track.author),
+              dense: true,
+            ),
+            for (final (id, icon, label) in [
+              (
+                'favorite',
+                Icons.favorite_border_rounded,
+                model.library.isFavorite(track) ? '取消收藏' : '收藏歌曲',
+              ),
+              ('next', Icons.queue_play_next_rounded, '下一首播放'),
+              ('playlist', Icons.playlist_add_rounded, '加入歌单'),
+              ('parts', Icons.segment_rounded, '查看分 P'),
+              ('download', Icons.download_outlined, '缓存到本机'),
+              ('original', Icons.open_in_new_rounded, '打开原投稿'),
+              if (onRemove != null)
+                ('remove', Icons.delete_outline_rounded, '移除这首歌'),
+            ])
+              ListTile(
+                leading: Icon(icon),
+                title: Text(label),
+                onTap: () => Navigator.pop(sheet, id),
+              ),
+          ],
+        ),
+      ),
+    ),
+  );
+  if (!context.mounted || selected == null) return;
+  try {
+    switch (selected) {
+      case 'favorite':
+        final resolved = track.part.isEmpty
+            ? await model.api.resolve(track)
+            : track;
+        await model.library.toggleFavorite(resolved);
+      case 'next':
+        model.player.enqueue(track, next: true);
+        message(context, '已加入下一首');
+      case 'playlist':
+        await addTracksToPlaylist(context, model, [track]);
+      case 'parts':
+        await _showParts(context, model, track);
+      case 'download':
+        message(context, '正在缓存');
+        await model.player.download(track);
+        if (context.mounted) message(context, '已缓存');
+      case 'original':
+        await launchOriginal(track);
+      case 'remove':
+        await onRemove?.call();
+    }
+  } catch (failure) {
+    if (context.mounted) message(context, failure.toString());
+  }
+}
+
+Future<void> addTracksToPlaylist(
+  BuildContext context,
+  AppModel model,
+  List<Track> tracks, {
+  String? ignoreId,
+}) async {
+  final list = model.library.data.playlists.where(
+    (playlist) => playlist.id != ignoreId,
+  );
+  final target = await showModalBottomSheet<NamedPlaylist>(
+    context: context,
+    showDragHandle: true,
+    useSafeArea: true,
+    builder: (sheet) => SafeArea(
+      child: ListView(
+        shrinkWrap: true,
+        children: [
+          ListTile(
+            leading: const Icon(Icons.playlist_add_rounded),
+            title: const Text('新建歌单'),
+            onTap: () => Navigator.pop(sheet, const NamedPlaylist('', '', [])),
+          ),
+          for (final playlist in list)
+            ListTile(
+              leading: const Icon(Icons.queue_music_rounded),
+              title: Text(playlist.name),
+              onTap: () => Navigator.pop(sheet, playlist),
+            ),
+        ],
+      ),
+    ),
+  );
+  if (target == null || !context.mounted) return;
+  if (target.id.isEmpty) {
+    final name = await textPrompt(context, '新建歌单', '歌单名称');
+    if (name != null) await model.library.addPlaylist(name, tracks: tracks);
+    return;
+  }
+  final updated = model.library.data.playlists
+      .where((item) => item.id == target.id)
+      .firstOrNull;
+  if (updated == null) return;
+  final combined = List.of(updated.tracks);
+  for (final track in tracks) {
+    if (!combined.any(track.matches)) combined.add(track);
+  }
+  await model.library.savePlaylist(
+    NamedPlaylist(updated.id, updated.name, combined),
+  );
+}
+
+Future<void> _showParts(
+  BuildContext context,
+  AppModel model,
+  Track track,
+) async {
+  await showModalBottomSheet<void>(
+    context: context,
+    isScrollControlled: true,
+    showDragHandle: true,
+    useSafeArea: true,
+    builder: (sheet) => SizedBox(
+      height: MediaQuery.sizeOf(sheet).height * .68,
+      child: _AsyncList<List<Track>>(
+        fetch: () => model.api.pages(track.video),
+        buildRows: (tracks) => ListView.builder(
+          itemCount: tracks.length,
+          itemBuilder: (context, index) => ListTile(
+            title: Text(tracks[index].title),
+            leading: Text('${index + 1}'),
+            trailing: Text(timeLabel(tracks[index].seconds)),
+            onTap: () {
+              Navigator.pop(sheet);
+              unawaited(model.player.playList(tracks, start: index));
+            },
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
+class NowPlaying extends StatefulWidget {
+  const NowPlaying({super.key, required this.model});
+  final AppModel model;
+  @override
+  State<NowPlaying> createState() => _NowPlayingState();
+}
+
+class _NowPlayingState extends State<NowPlaying> {
+  AppModel get model => widget.model;
+  MusicPlayer get player => model.player;
+  String lastArt = '';
+  ColorScheme? artColors;
+  Brightness? lastBrightness;
+
+  void extract(Track? track, Brightness brightness) {
+    final art = track?.cover ?? '';
+    if (lastArt == art && lastBrightness == brightness) return;
+    lastArt = art;
+    lastBrightness = brightness;
+    artColors = null;
+    if (art.isEmpty) return;
+    unawaited(
+      ColorScheme.fromImageProvider(
+        provider: ResizeImage(
+          NetworkImage(art, headers: const {'Referer': BiliClient.referer}),
+          width: 128,
+        ),
+        brightness: brightness,
+      ).then((colors) {
+        if (mounted && lastArt == art && lastBrightness == brightness) {
+          setState(() => artColors = colors);
+        }
+      }, onError: (Object _) {}),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([player.changed, model.library]),
+    builder: (context, _) {
+      final track = player.now;
+      final parent = Theme.of(context);
+      extract(track, parent.brightness);
+      final colors = artColors ?? parent.colorScheme;
+      return Theme(
+        data: parent.copyWith(
+          colorScheme: colors,
+          scaffoldBackgroundColor: colors.surface,
+        ),
+        child: Builder(
+          builder: (context) {
+            return Scaffold(
+              appBar: AppBar(
+                backgroundColor: colors.surface,
+                title: const Text('正在播放'),
+                actions: [
+                  IconButton(
+                    tooltip: '播放队列',
+                    onPressed: () => _showQueue(context, model),
+                    icon: const Icon(Icons.queue_music_rounded),
+                  ),
+                ],
+              ),
+              body: SafeArea(
+                top: false,
+                child: LayoutBuilder(
+                  builder: (context, bounds) {
+                    final artSize = (bounds.maxWidth - 64).clamp(160.0, 410.0);
+                    return SingleChildScrollView(
+                      padding: const EdgeInsets.fromLTRB(24, 12, 24, 22),
+                      child: Center(
+                        child: ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 560),
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              Center(
+                                child: Cover(
+                                  track: track,
+                                  size: artSize,
+                                  radius: 28,
+                                ),
+                              ),
+                              const SizedBox(height: 24),
+                              Row(
+                                children: [
+                                  Expanded(
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        Text(
+                                          track?.title ?? '没有歌曲',
+                                          maxLines: 2,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: Theme.of(context)
+                                              .textTheme
+                                              .headlineSmall
+                                              ?.copyWith(
+                                                fontWeight: FontWeight.w700,
+                                              ),
+                                        ),
+                                        const SizedBox(height: 4),
+                                        Text(
+                                          track?.author ?? '',
+                                          maxLines: 1,
+                                          overflow: TextOverflow.ellipsis,
+                                          style: TextStyle(
+                                            color: colors.onSurfaceVariant,
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                  if (track != null)
+                                    IconButton.filledTonal(
+                                      tooltip: model.library.isFavorite(track)
+                                          ? '取消收藏'
+                                          : '收藏',
+                                      onPressed: () => model.library
+                                          .toggleFavorite(player.now ?? track),
+                                      icon: Icon(
+                                        model.library.isFavorite(track)
+                                            ? Icons.favorite
+                                            : Icons.favorite_border_rounded,
+                                      ),
+                                    ),
+                                  if (track != null)
+                                    IconButton(
+                                      tooltip: '歌曲选项',
+                                      onPressed: () => showTrackActions(
+                                        context,
+                                        model,
+                                        track,
+                                      ),
+                                      icon: const Icon(Icons.more_vert_rounded),
+                                    ),
+                                ],
+                              ),
+                              const SizedBox(height: 10),
+                              if (player.loading)
+                                const LinearProgressIndicator(),
+                              if (player.error case final failure?)
+                                Row(
+                                  children: [
+                                    Expanded(
+                                      child: Text(
+                                        failure,
+                                        style: TextStyle(color: colors.error),
+                                      ),
+                                    ),
+                                    TextButton(
+                                      onPressed: player.play,
+                                      child: const Text('重试'),
+                                    ),
+                                  ],
+                                ),
+                              _Progress(player: player),
+                              const SizedBox(height: 8),
+                              Row(
+                                mainAxisAlignment:
+                                    MainAxisAlignment.spaceEvenly,
+                                children: [
+                                  IconButton(
+                                    tooltip: player.mode.label,
+                                    onPressed: () => player.changeMode(
+                                      PlayMode.values[(player.mode.index + 1) %
+                                          PlayMode.values.length],
+                                    ),
+                                    icon: Icon(modeIcon(player.mode)),
+                                  ),
+                                  IconButton(
+                                    tooltip: '上一首',
+                                    iconSize: 32,
+                                    onPressed: player.skipToPrevious,
+                                    icon: const Icon(
+                                      Icons.skip_previous_rounded,
+                                    ),
+                                  ),
+                                  FilledButton(
+                                    style: FilledButton.styleFrom(
+                                      minimumSize: const Size(76, 64),
+                                      shape: RoundedRectangleBorder(
+                                        borderRadius: BorderRadius.circular(
+                                          player.playing ? 18 : 34,
+                                        ),
+                                      ),
+                                    ),
+                                    onPressed: player.toggle,
+                                    child: Icon(
+                                      player.playing
+                                          ? Icons.pause_rounded
+                                          : Icons.play_arrow_rounded,
+                                      size: 34,
+                                      semanticLabel: player.playing
+                                          ? '暂停'
+                                          : '播放',
+                                    ),
+                                  ),
+                                  IconButton(
+                                    tooltip: '下一首',
+                                    iconSize: 32,
+                                    onPressed: player.skipToNext,
+                                    icon: const Icon(Icons.skip_next_rounded),
+                                  ),
+                                  IconButton(
+                                    tooltip: '播放队列',
+                                    onPressed: () => _showQueue(context, model),
+                                    icon: const Icon(Icons.queue_music_rounded),
+                                  ),
+                                ],
+                              ),
+                              const SizedBox(height: 20),
+                              Wrap(
+                                alignment: WrapAlignment.center,
+                                spacing: 10,
+                                runSpacing: 6,
+                                children: [
+                                  ActionChip(
+                                    avatar: const Icon(
+                                      Icons.chat_bubble_outline_rounded,
+                                    ),
+                                    label: const Text('评论'),
+                                    onPressed: track == null
+                                        ? null
+                                        : () => _showComments(
+                                            context,
+                                            model.api,
+                                            track,
+                                          ),
+                                  ),
+                                  ActionChip(
+                                    avatar: const Icon(Icons.timer_outlined),
+                                    label: Text(
+                                      player.sleepUntil == null ? '定时' : '定时已开',
+                                    ),
+                                    onPressed: () =>
+                                        _showSleep(context, player),
+                                  ),
+                                  ActionChip(
+                                    avatar: const Icon(Icons.lyrics_outlined),
+                                    label: const Text('歌词'),
+                                    onPressed: track == null
+                                        ? null
+                                        : () => _showLyrics(
+                                            context,
+                                            player,
+                                            track,
+                                          ),
+                                  ),
+                                ],
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ),
+            );
+          },
+        ),
+      );
+    },
+  );
+}
+
+class _Progress extends StatelessWidget {
+  const _Progress({required this.player});
+  final MusicPlayer player;
+  @override
+  Widget build(BuildContext context) => StreamBuilder<Duration>(
+    stream: player.positions,
+    initialData: player.position,
+    builder: (context, snapshot) {
+      final length = player.length.inMilliseconds;
+      final position = (snapshot.data?.inMilliseconds ?? 0).clamp(
+        0,
+        length < 1 ? 1 : length,
+      );
+      return Column(
+        children: [
+          Slider(
+            value: position.toDouble(),
+            max: length < 1 ? 1 : length.toDouble(),
+            onChanged: length > 0 && !player.loading
+                ? (value) => player.seek(Duration(milliseconds: value.round()))
+                : null,
+          ),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              Text(timeLabel(position ~/ 1000)),
+              if (player.actualQuality != 0)
+                Text(qualityLabel(player.actualQuality)),
+              Text(timeLabel(length ~/ 1000)),
+            ],
+          ),
+        ],
+      );
+    },
+  );
+}
+
+String qualityLabel(int value) => switch (value) {
+  30280 => '高音质',
+  30232 => '标准音质',
+  30216 => '省流音质',
+  _ => '音质 $value',
+};
+
+Future<void> _showQueue(BuildContext context, AppModel model) =>
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (sheet) => SizedBox(
+        height: MediaQuery.sizeOf(sheet).height * .7,
+        child: ListenableBuilder(
+          listenable: model.player.changed,
+          builder: (context, _) {
+            final tracks = model.player.items;
+            return Column(
+              children: [
+                ListTile(
+                  title: const Text('播放队列'),
+                  trailing: Text('${tracks.length} 首'),
+                ),
+                Expanded(
+                  child: ReorderableListView.builder(
+                    itemCount: tracks.length,
+                    onReorderItem: model.player.moveQueueItem,
+                    itemBuilder: (context, index) {
+                      final track = tracks[index];
+                      return ListTile(
+                        key: ValueKey('${track.key}-$index'),
+                        title: Text(
+                          track.title,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                        leading: Cover(track: track, size: 42),
+                        trailing: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            IconButton(
+                              tooltip: '从队列移除',
+                              onPressed: () =>
+                                  model.player.removeFromQueue(index),
+                              icon: const Icon(Icons.remove_circle_outline),
+                            ),
+                            ReorderableDragStartListener(
+                              index: index,
+                              child: const Icon(Icons.drag_handle),
+                            ),
+                          ],
+                        ),
+                        selected: model.player.now?.matches(track) == true,
+                        onTap: () => model.player.skipToQueueItem(index),
+                      );
+                    },
+                  ),
+                ),
+              ],
+            );
+          },
+        ),
+      ),
+    );
+
+Future<void> _showSleep(BuildContext context, MusicPlayer player) =>
+    showModalBottomSheet<void>(
+      context: context,
+      showDragHandle: true,
+      useSafeArea: true,
+      builder: (sheet) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            const ListTile(title: Text('定时关闭')),
+            for (final minutes in [15, 30, 45, 60])
+              ListTile(
+                title: Text('$minutes 分钟后暂停'),
+                onTap: () {
+                  player.setSleepTimer(Duration(minutes: minutes));
+                  Navigator.pop(sheet);
+                },
+              ),
+            if (player.sleepUntil != null)
+              ListTile(
+                title: const Text('取消定时'),
+                onTap: () {
+                  player.setSleepTimer(null);
+                  Navigator.pop(sheet);
+                },
+              ),
+          ],
+        ),
+      ),
+    );
+
+Future<void> _showComments(BuildContext context, BiliClient api, Track track) =>
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (sheet) => SizedBox(
+        height: MediaQuery.sizeOf(sheet).height * .72,
+        child: _Comments(api: api, track: track),
+      ),
+    );
+
+class _Comments extends StatefulWidget {
+  const _Comments({required this.api, required this.track});
+  final BiliClient api;
+  final Track track;
+  @override
+  State<_Comments> createState() => _CommentsState();
+}
+
+class _CommentsState extends State<_Comments> {
+  final rows = <String, BiliComment>{};
+  String offset = '';
+  String? error;
+  bool loading = false;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_load());
+  }
+
+  Future<void> _load() async {
+    if (loading) return;
+    setState(() {
+      loading = true;
+      error = null;
+    });
+    try {
+      final batch = await widget.api.comments(widget.track, offset: offset);
+      if (!mounted) return;
+      setState(() {
+        for (final item in batch.rows) {
+          if (item.id.isNotEmpty && item.body.isNotEmpty) rows[item.id] = item;
+        }
+        offset = batch.next == offset ? '' : batch.next;
+      });
+    } catch (failure) {
+      if (mounted) setState(() => error = failure.toString());
+    } finally {
+      if (mounted) setState(() => loading = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final comments = rows.values.toList();
+    return Column(
+      children: [
+        ListTile(
+          title: const Text('B 站评论'),
+          subtitle: Text(
+            widget.track.title,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+          ),
+          trailing: IconButton(
+            tooltip: '关闭评论',
+            onPressed: () => Navigator.pop(context),
+            icon: const Icon(Icons.close_rounded),
+          ),
+        ),
+        const Divider(height: 1),
+        Expanded(
+          child: ListView.separated(
+            itemCount: comments.length + 1,
+            separatorBuilder: (_, _) =>
+                const Divider(height: 1, indent: 20, endIndent: 20),
+            itemBuilder: (context, index) {
+              if (index == comments.length) {
+                if (loading) {
+                  return const Padding(
+                    padding: EdgeInsets.all(20),
+                    child: Center(child: CircularProgressIndicator()),
+                  );
+                }
+                if (error != null) {
+                  return Column(
+                    children: [
+                      Text(error!),
+                      TextButton(onPressed: _load, child: const Text('重试')),
+                    ],
+                  );
+                }
+                if (offset.isNotEmpty) {
+                  return TextButton(
+                    onPressed: _load,
+                    child: const Text('加载更多评论'),
+                  );
+                }
+                if (comments.isEmpty) {
+                  return const Padding(
+                    padding: EdgeInsets.all(24),
+                    child: Center(child: Text('暂无评论')),
+                  );
+                }
+                return const SizedBox(height: 16);
+              }
+              final row = comments[index];
+              final date = DateTime.fromMillisecondsSinceEpoch(
+                row.epochSeconds * 1000,
+              );
+              final style = Theme.of(context).textTheme;
+              return Padding(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 20,
+                  vertical: 12,
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Row(
+                      children: [
+                        Expanded(
+                          child: Text(
+                            row.user,
+                            style: style.titleSmall,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                        if (row.epochSeconds > 0)
+                          Text(
+                            MaterialLocalizations.of(context)
+                                .formatShortDate(date),
+                            style: style.labelSmall,
+                          ),
+                      ],
+                    ),
+                    const SizedBox(height: 6),
+                    SelectableText(row.body),
+                    if (row.likes > 0)
+                      Padding(
+                        padding: const EdgeInsets.only(top: 5),
+                        child: Text('赞 ${row.likes}', style: style.labelMedium),
+                      ),
+                  ],
+                ),
+              );
+            },
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+Future<void> _showLyrics(
+  BuildContext context,
+  MusicPlayer player,
+  Track track,
+) => showModalBottomSheet<void>(
+  context: context,
+  isScrollControlled: true,
+  useSafeArea: true,
+  showDragHandle: true,
+  builder: (sheet) => SizedBox(
+    height: MediaQuery.sizeOf(sheet).height * .7,
+    child: Column(
+      children: [
+        ListTile(title: const Text('歌词'), subtitle: Text(track.title)),
+        Expanded(
+          child: _AsyncList<TrackLyrics>(
+            fetch: () => TrackLyrics.fetch(track),
+            buildRows: (lyrics) {
+              if (lyrics.timed.isEmpty) {
+                return Padding(
+                  padding: const EdgeInsets.all(20),
+                  child: SingleChildScrollView(
+                    child: Text(
+                      lyrics.plain.isEmpty ? '暂无匹配的歌词' : lyrics.plain,
+                    ),
+                  ),
+                );
+              }
+              return _TimedLyrics(player, lyrics.timed);
+            },
+          ),
+        ),
+      ],
+    ),
+  ),
+);
+
+class _TimedLyrics extends StatefulWidget {
+  const _TimedLyrics(this.player, this.lines);
+  final MusicPlayer player;
+  final List<LyricLine> lines;
+  @override
+  State<_TimedLyrics> createState() => _TimedLyricsState();
+}
+
+class _TimedLyricsState extends State<_TimedLyrics> {
+  final controller = ScrollController();
+  int current = 0;
+  @override
+  void dispose() {
+    controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => StreamBuilder<Duration>(
+    stream: widget.player.positions,
+    initialData: widget.player.position,
+    builder: (context, snapshot) {
+      final position = snapshot.data ?? Duration.zero;
+      final index = widget.lines
+          .lastIndexWhere((row) => row.start <= position)
+          .clamp(0, widget.lines.length - 1);
+      if (index != current) {
+        current = index;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || !controller.hasClients) return;
+          final desired = (index * 64 - 95)
+              .clamp(0.0, controller.position.maxScrollExtent)
+              .toDouble();
+          unawaited(
+            controller.animateTo(
+              desired,
+              duration: const Duration(milliseconds: 280),
+              curve: Curves.easeOut,
+            ),
+          );
+        });
+      }
+      return ListView.builder(
+        controller: controller,
+        itemExtent: 64,
+        itemCount: widget.lines.length,
+        itemBuilder: (context, i) => ListTile(
+          selected: i == index,
+          title: Text(
+            widget.lines[i].text,
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+          ),
+          onTap: () => widget.player.seek(widget.lines[i].start),
+        ),
+      );
+    },
+  );
+}
+
+class _AsyncList<T> extends StatefulWidget {
+  const _AsyncList({required this.fetch, required this.buildRows});
+  final Future<T> Function() fetch;
+  final Widget Function(T) buildRows;
+  @override
+  State<_AsyncList<T>> createState() => _AsyncListState<T>();
+}
+
+class _AsyncListState<T> extends State<_AsyncList<T>> {
+  late Future<T> request = widget.fetch();
+  @override
+  Widget build(BuildContext context) => FutureBuilder<T>(
+    future: request,
+    builder: (context, state) {
+      if (state.hasError) {
+        return Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Padding(
+                padding: const EdgeInsets.all(12),
+                child: Text(state.error.toString()),
+              ),
+              TextButton(
+                onPressed: () => setState(() => request = widget.fetch()),
+                child: const Text('重试'),
+              ),
+            ],
+          ),
+        );
+      }
+      if (!state.hasData) {
+        return const Center(child: CircularProgressIndicator());
+      }
+      return widget.buildRows(state.requireData);
+    },
+  );
+}
+
+class SettingsScreen extends StatelessWidget {
+  const SettingsScreen({super.key, required this.model});
+  final AppModel model;
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+    listenable: Listenable.merge([model, model.player.changed]),
+    builder: (context, _) => ListView(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 24),
+      children: [
+        const _Group('账号'),
+        ListTile(
+          leading: const Icon(Icons.account_circle_outlined),
+          title: Text(model.api.sessionCookie.isEmpty ? '登录 B 站' : 'B 站账号'),
+          subtitle: Text(
+            model.api.sessionCookie.isEmpty ? '用哔哩哔哩客户端扫码' : '查看账号或退出登录',
+          ),
+          onTap: () => Navigator.of(context).push<void>(
+            MaterialPageRoute(builder: (_) => _LoginScreen(model: model)),
+          ),
+        ),
+        const _Group('外观与播放'),
+        SwitchListTile(
+          value: model.coral,
+          onChanged: model.changeTheme,
+          secondary: const Icon(Icons.palette_outlined),
+          title: const Text('珊瑚红'),
+          subtitle: const Text('关闭时跟随系统配色'),
+        ),
+        ListTile(
+          leading: const Icon(Icons.graphic_eq_rounded),
+          title: const Text('音质'),
+          trailing: DropdownButton<int>(
+            value: model.player.quality,
+            onChanged: (value) {
+              if (value != null) model.player.changeQuality(value);
+            },
+            items: [30280, 30232, 30216]
+                .map(
+                  (value) => DropdownMenuItem(
+                    value: value,
+                    child: Text(qualityLabel(value)),
+                  ),
+                )
+                .toList(),
+          ),
+        ),
+        SwitchListTile(
+          value: model.player.roaming,
+          onChanged: model.player.setRoaming,
+          secondary: const Icon(Icons.explore_outlined),
+          title: const Text('相关歌曲漫游'),
+          subtitle: const Text('接近队列末尾时补充相关投稿'),
+        ),
+        const _Group('数据'),
+        ListTile(
+          leading: const Icon(Icons.upload_file_rounded),
+          title: const Text('导出音乐库'),
+          onTap: () async {
+            try {
+              final saved = await platform.invokeMethod<bool>(
+                'exportLibrary',
+                model.library.data.encode(),
+              );
+              if (context.mounted && saved == true) message(context, '备份已保存');
+            } catch (error) {
+              if (context.mounted) message(context, error.toString());
+            }
+          },
+        ),
+        ListTile(
+          leading: const Icon(Icons.file_open_rounded),
+          title: const Text('导入音乐库'),
+          subtitle: const Text('支持旧版歌单、收藏、历史与队列备份'),
+          onTap: () => _import(context),
+        ),
+        const ListTile(
+          leading: Icon(Icons.widgets_outlined),
+          title: Text('4×2 桌面组件'),
+          subtitle: Text('在桌面长按空白处，添加「哔哩 Music」组件。'),
+        ),
+      ],
+    ),
+  );
+
+  Future<void> _import(BuildContext context) async {
+    try {
+      final input = await platform.invokeMethod<String>('importLibrary');
+      if (input == null || !context.mounted) return;
+      final backup = LibraryData.decode(input);
+      final ok = await showDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          title: const Text('导入音乐库'),
+          content: Text(
+            '将替换本应用的音乐库。备份包含 ${backup.favorites.length} 首收藏、'
+            '${backup.playlists.length} 个歌单与 ${backup.history.length} 条历史。',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialog, true),
+              child: const Text('导入'),
+            ),
+          ],
+        ),
+      );
+      if (ok != true) return;
+      await model.library.import(backup);
+      model.player.restoreQueue();
+      if (context.mounted) message(context, '导入完成');
+    } catch (error) {
+      if (context.mounted) message(context, error.toString());
+    }
+  }
+}
+
+class _Group extends StatelessWidget {
+  const _Group(this.title);
+  final String title;
+  @override
+  Widget build(BuildContext context) => Padding(
+    padding: const EdgeInsets.fromLTRB(16, 18, 16, 4),
+    child: Text(
+      title,
+      style: TextStyle(
+        color: Theme.of(context).colorScheme.primary,
+        fontWeight: FontWeight.bold,
+      ),
+    ),
+  );
+}
+
+class _LoginScreen extends StatefulWidget {
+  const _LoginScreen({required this.model});
+  final AppModel model;
+  @override
+  State<_LoginScreen> createState() => _LoginScreenState();
+}
+
+class _LoginScreenState extends State<_LoginScreen> {
+  Timer? timer;
+  String address = '';
+  String hint = '正在获取二维码…';
+  String? account;
+  int generation = 0;
+
+  @override
+  void initState() {
+    super.initState();
+    unawaited(_start());
+  }
+
+  Future<void> _start() async {
+    final request = ++generation;
+    timer?.cancel();
+    setState(() {
+      address = '';
+      hint = '正在连接 B 站…';
+    });
+    try {
+      if (widget.model.api.sessionCookie.isNotEmpty) {
+        final info = await widget.model.api.account();
+        if (!mounted || generation != request) return;
+        if (info['isLogin'] == true) {
+          setState(() => account = string(info['uname']));
+          return;
+        }
+        await widget.model.storeSession('');
+      }
+      final code = await widget.model.api.createLogin();
+      if (!mounted || generation != request) return;
+      setState(() {
+        address = code.address;
+        hint = '请使用哔哩哔哩客户端扫码';
+      });
+      _schedule(code.key, request);
+    } catch (error) {
+      if (mounted && generation == request) {
+        setState(() => hint = error.toString());
+      }
+    }
+  }
+
+  void _schedule(String key, int request) {
+    timer = Timer(const Duration(seconds: 2), () async {
+      if (!mounted || generation != request) return;
+      try {
+        final result = await widget.model.api.pollLogin(key);
+        if (!mounted || generation != request) return;
+        switch (result.code) {
+          case 0:
+            await widget.model.storeSession(result.cookie);
+            if (mounted) unawaited(_start());
+          case 86038:
+            setState(() {
+              address = '';
+              hint = '二维码已过期，请刷新';
+            });
+          default:
+            if (result.code == 86090) setState(() => hint = '已扫码，请在 B 站确认');
+            _schedule(key, request);
+        }
+      } catch (error) {
+        if (mounted && generation == request) {
+          setState(() => hint = error.toString());
+        }
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    timer?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Scaffold(
+    appBar: AppBar(title: const Text('B 站账号')),
+    body: SafeArea(
+      child: Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(28),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              if (account != null) ...[
+                const Icon(Icons.verified_user_outlined, size: 52),
+                const SizedBox(height: 12),
+                Text(account!, style: Theme.of(context).textTheme.titleLarge),
+                TextButton(
+                  onPressed: () async {
+                    await widget.model.storeSession('');
+                    if (mounted) {
+                      setState(() => account = null);
+                      unawaited(_start());
+                    }
+                  },
+                  child: const Text('退出登录'),
+                ),
+              ] else ...[
+                if (address.isNotEmpty)
+                  DecoratedBox(
+                    decoration: BoxDecoration(
+                      color: Colors.white,
+                      borderRadius: BorderRadius.circular(16),
+                    ),
+                    child: QrImageView(data: address, size: 230),
+                  ),
+                const SizedBox(height: 14),
+                Text(hint, textAlign: TextAlign.center),
+                TextButton(onPressed: _start, child: const Text('刷新二维码')),
+              ],
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+}

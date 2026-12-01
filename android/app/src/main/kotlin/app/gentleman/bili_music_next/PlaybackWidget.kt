@@ -1,0 +1,196 @@
+package app.gentleman.bili_music_next
+
+import android.app.PendingIntent
+import android.appwidget.AppWidgetManager
+import android.appwidget.AppWidgetProvider
+import android.content.ComponentName
+import android.content.Context
+import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Shader
+import android.os.Handler
+import android.os.Looper
+import android.support.v4.media.MediaBrowserCompat
+import android.support.v4.media.session.MediaControllerCompat
+import android.view.KeyEvent
+import android.widget.RemoteViews
+import com.ryanheise.audioservice.AudioService
+import com.ryanheise.audioservice.MediaButtonReceiver
+import java.net.HttpURLConnection
+import java.net.URI
+import java.util.concurrent.Executors
+
+class PlaybackWidget : AppWidgetProvider() {
+    override fun onUpdate(context: Context, manager: AppWidgetManager, ids: IntArray) {
+        render(context)
+        fetchCover(context)
+    }
+
+    override fun onReceive(context: Context, intent: Intent) {
+        super.onReceive(context, intent)
+        if (intent.action != CYCLE) return
+        val pending = goAsync()
+        val app = context.applicationContext
+        val handler = Handler(Looper.getMainLooper())
+        lateinit var browser: MediaBrowserCompat
+        var completed = false
+        fun finish() {
+            if (completed) return
+            completed = true
+            browser.disconnect()
+            pending.finish()
+        }
+        browser = MediaBrowserCompat(
+            app, ComponentName(app, AudioService::class.java),
+            object : MediaBrowserCompat.ConnectionCallback() {
+                override fun onConnected() {
+                    try {
+                        MediaControllerCompat(app, browser.sessionToken)
+                            .transportControls.sendCustomAction("cycle_mode", null)
+                    } finally {
+                        finish()
+                    }
+                }
+                override fun onConnectionFailed() = finish()
+                override fun onConnectionSuspended() = finish()
+            }, null
+        )
+        handler.postDelayed({ finish() }, 3000L)
+        browser.connect()
+    }
+
+    companion object {
+        private const val PREFS = "player_widget"
+        private const val CYCLE = "app.gentleman.bili_music_next.CYCLE_MODE"
+        private val artworkWorker = Executors.newSingleThreadExecutor()
+        @Volatile private var imageUrl = ""
+        @Volatile private var pendingArt = ""
+        @Volatile private var image: Bitmap? = null
+        @Volatile private var texture: Bitmap? = null
+
+        fun save(context: Context, title: String, author: String, url: String, playing: Boolean, mode: String) {
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            prefs.edit().putString("title", title).putString("author", author)
+                .putString("url", url).putBoolean("playing", playing)
+                .putString("mode", mode).apply()
+            render(context)
+            fetchCover(context)
+        }
+
+        private fun fetchCover(context: Context) {
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val url = prefs.getString("url", "").orEmpty()
+            val manager = AppWidgetManager.getInstance(context)
+            val widget = ComponentName(context, PlaybackWidget::class.java)
+            if (url.isEmpty() || url == imageUrl || url == pendingArt ||
+                manager.getAppWidgetIds(widget).isEmpty()) return
+            pendingArt = url
+            val app = context.applicationContext
+            artworkWorker.execute {
+                try {
+                    if (prefs.getString("url", "") != url) return@execute
+                    val cover = readCover(url) ?: return@execute
+                    if (prefs.getString("url", "") != url) return@execute
+                    val tint = blurredCover(cover)
+                    image = cover
+                    texture = tint
+                    imageUrl = url
+                    render(app)
+                } finally {
+                    if (pendingArt == url) pendingArt = ""
+                }
+            }
+        }
+
+        private fun readCover(address: String): Bitmap? {
+            val uri = try { URI(address) } catch (_: Exception) { return null }
+            val host = uri.host?.lowercase().orEmpty()
+            if (uri.scheme != "https" || !host.endsWith(".hdslb.com")) return null
+            val connection = uri.toURL().openConnection() as HttpURLConnection
+            return try {
+                connection.connectTimeout = 5000
+                connection.readTimeout = 5000
+                connection.instanceFollowRedirects = false
+                connection.setRequestProperty("Referer", "https://www.bilibili.com/")
+                if (connection.responseCode != 200) return null
+                val options = BitmapFactory.Options().apply { inSampleSize = 4 }
+                connection.inputStream.use { stream ->
+                    BitmapFactory.decodeStream(stream, null, options)?.let {
+                        Bitmap.createScaledBitmap(it, 184, 184, true)
+                    }
+                }
+            } catch (_: Exception) {
+                null
+            } finally {
+                connection.disconnect()
+            }
+        }
+
+        private fun blurredCover(cover: Bitmap): Bitmap {
+            val tiny = Bitmap.createScaledBitmap(cover, 7, 7, true)
+            val soft = Bitmap.createScaledBitmap(tiny, 480, 192, true)
+                .copy(Bitmap.Config.ARGB_8888, true)
+            val canvas = Canvas(soft)
+            canvas.drawRect(0f, 0f, 480f, 192f, Paint().apply {
+                shader = LinearGradient(
+                    0f, 0f, 480f, 192f,
+                    Color.argb(150, 12, 16, 24), Color.argb(214, 12, 16, 24),
+                    Shader.TileMode.CLAMP
+                )
+            })
+            return soft
+        }
+
+        private fun render(context: Context) {
+            val manager = AppWidgetManager.getInstance(context)
+            val component = ComponentName(context, PlaybackWidget::class.java)
+            if (manager.getAppWidgetIds(component).isEmpty()) return
+            val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+            val playing = prefs.getBoolean("playing", false)
+            val selectedUrl = prefs.getString("url", "").orEmpty()
+            val views = RemoteViews(context.packageName, R.layout.now_playing_widget)
+            views.setTextViewText(R.id.widget_title, prefs.getString("title", "哔哩 Music"))
+            views.setTextViewText(R.id.widget_author, prefs.getString("author", "点此打开播放器"))
+            views.setImageViewResource(R.id.widget_play, if (playing) R.drawable.ic_widget_pause else R.drawable.ic_widget_play)
+            views.setContentDescription(R.id.widget_play, if (playing) "暂停" else "播放")
+            val mode = prefs.getString("mode", "列表循环")
+            views.setImageViewResource(R.id.widget_mode, when (mode) {
+                "随机播放" -> R.drawable.ic_widget_shuffle
+                "单曲循环" -> R.drawable.ic_widget_repeat_one
+                else -> R.drawable.ic_widget_repeat
+            })
+            views.setContentDescription(R.id.widget_mode, mode)
+            if (selectedUrl.isNotEmpty() && selectedUrl == imageUrl && image != null) {
+                views.setImageViewBitmap(R.id.widget_cover, image)
+                views.setImageViewBitmap(R.id.widget_texture, texture)
+            } else {
+                views.setImageViewResource(R.id.widget_cover, R.drawable.ic_music_mark)
+                views.setImageViewResource(R.id.widget_texture, android.R.color.transparent)
+            }
+            val open = Intent(context, MainActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            views.setOnClickPendingIntent(R.id.widget_open, PendingIntent.getActivity(context, 0, open, flags))
+            views.setOnClickPendingIntent(R.id.widget_previous, key(context, KeyEvent.KEYCODE_MEDIA_PREVIOUS))
+            views.setOnClickPendingIntent(R.id.widget_play, key(context, KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE))
+            views.setOnClickPendingIntent(R.id.widget_next, key(context, KeyEvent.KEYCODE_MEDIA_NEXT))
+            views.setOnClickPendingIntent(R.id.widget_mode, PendingIntent.getBroadcast(
+                context, 4, Intent(context, PlaybackWidget::class.java).setAction(CYCLE), flags
+            ))
+            manager.updateAppWidget(component, views)
+        }
+
+        private fun key(context: Context, code: Int): PendingIntent {
+            val action = Intent(Intent.ACTION_MEDIA_BUTTON, null, context, MediaButtonReceiver::class.java)
+                .putExtra(Intent.EXTRA_KEY_EVENT, KeyEvent(KeyEvent.ACTION_DOWN, code))
+            return PendingIntent.getBroadcast(
+                context, code, action, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+            )
+        }
+    }
+}
