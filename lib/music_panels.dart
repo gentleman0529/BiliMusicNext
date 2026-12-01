@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:qr_flutter/qr_flutter.dart';
@@ -233,193 +234,203 @@ class _NowPlayingState extends State<NowPlaying> {
                 top: false,
                 child: LayoutBuilder(
                   builder: (context, bounds) {
-                    final artSize = (bounds.maxWidth - 64).clamp(160.0, 410.0);
-                    return SingleChildScrollView(
-                      padding: const EdgeInsets.fromLTRB(24, 12, 24, 22),
-                      child: Center(
-                        child: ConstrainedBox(
-                          constraints: const BoxConstraints(maxWidth: 560),
-                          child: Column(
-                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                    final side = bounds.maxWidth < 352 ? 12.0 : 24.0;
+                    final wide = bounds.maxWidth >= wideLayoutWidth;
+                    final width = math.min(
+                      bounds.maxWidth - side * 2,
+                      wide ? 980.0 : 560.0,
+                    );
+                    final artSize = math.max(
+                      1.0,
+                      math.min(
+                        wide ? (width - 28) * .4 : width,
+                        wide ? bounds.maxHeight - 32 : bounds.maxHeight * .47,
+                      ),
+                    );
+                    final cover = Center(
+                      child: Cover(track: track, size: artSize, radius: 28),
+                    );
+                    final controls = Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Row(
+                          children: [
+                            Expanded(
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(
+                                    track?.title ?? '没有歌曲',
+                                    maxLines: 2,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: Theme.of(context)
+                                        .textTheme
+                                        .headlineSmall
+                                        ?.copyWith(fontWeight: FontWeight.w700),
+                                  ),
+                                  const SizedBox(height: 4),
+                                  Text(
+                                    track?.author ?? '',
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis,
+                                    style: TextStyle(
+                                      color: colors.onSurfaceVariant,
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            if (track != null)
+                              IconButton.filledTonal(
+                                tooltip: model.library.isFavorite(track)
+                                    ? '取消收藏'
+                                    : '收藏',
+                                onPressed: () => model.library.toggleFavorite(
+                                  player.now ?? track,
+                                ),
+                                icon: Icon(
+                                  model.library.isFavorite(track)
+                                      ? Icons.favorite
+                                      : Icons.favorite_border_rounded,
+                                ),
+                              ),
+                            if (track != null)
+                              IconButton(
+                                tooltip: '歌曲选项',
+                                onPressed: () =>
+                                    showTrackActions(context, model, track),
+                                icon: const Icon(Icons.more_vert_rounded),
+                              ),
+                          ],
+                        ),
+                        const SizedBox(height: 10),
+                        if (player.loading) const LinearProgressIndicator(),
+                        if (player.error case final failure?)
+                          Row(
                             children: [
-                              Center(
-                                child: Cover(
-                                  track: track,
-                                  size: artSize,
-                                  radius: 28,
+                              Expanded(
+                                child: Text(
+                                  failure,
+                                  style: TextStyle(color: colors.error),
                                 ),
                               ),
-                              const SizedBox(height: 24),
-                              Row(
-                                children: [
-                                  Expanded(
-                                    child: Column(
-                                      crossAxisAlignment:
-                                          CrossAxisAlignment.start,
-                                      children: [
-                                        Text(
-                                          track?.title ?? '没有歌曲',
-                                          maxLines: 2,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: Theme.of(context)
-                                              .textTheme
-                                              .headlineSmall
-                                              ?.copyWith(
-                                                fontWeight: FontWeight.w700,
-                                              ),
-                                        ),
-                                        const SizedBox(height: 4),
-                                        Text(
-                                          track?.author ?? '',
-                                          maxLines: 1,
-                                          overflow: TextOverflow.ellipsis,
-                                          style: TextStyle(
-                                            color: colors.onSurfaceVariant,
-                                          ),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                  if (track != null)
-                                    IconButton.filledTonal(
-                                      tooltip: model.library.isFavorite(track)
-                                          ? '取消收藏'
-                                          : '收藏',
-                                      onPressed: () => model.library
-                                          .toggleFavorite(player.now ?? track),
-                                      icon: Icon(
-                                        model.library.isFavorite(track)
-                                            ? Icons.favorite
-                                            : Icons.favorite_border_rounded,
-                                      ),
-                                    ),
-                                  if (track != null)
-                                    IconButton(
-                                      tooltip: '歌曲选项',
-                                      onPressed: () => showTrackActions(
-                                        context,
-                                        model,
-                                        track,
-                                      ),
-                                      icon: const Icon(Icons.more_vert_rounded),
-                                    ),
-                                ],
-                              ),
-                              const SizedBox(height: 10),
-                              if (player.loading)
-                                const LinearProgressIndicator(),
-                              if (player.error case final failure?)
-                                Row(
-                                  children: [
-                                    Expanded(
-                                      child: Text(
-                                        failure,
-                                        style: TextStyle(color: colors.error),
-                                      ),
-                                    ),
-                                    TextButton(
-                                      onPressed: player.play,
-                                      child: const Text('重试'),
-                                    ),
-                                  ],
-                                ),
-                              _Progress(player: player),
-                              const SizedBox(height: 8),
-                              Row(
-                                mainAxisAlignment:
-                                    MainAxisAlignment.spaceEvenly,
-                                children: [
-                                  IconButton(
-                                    tooltip: player.mode.label,
-                                    onPressed: () => player.changeMode(
-                                      PlayMode.values[(player.mode.index + 1) %
-                                          PlayMode.values.length],
-                                    ),
-                                    icon: Icon(modeIcon(player.mode)),
-                                  ),
-                                  IconButton(
-                                    tooltip: '上一首',
-                                    iconSize: 32,
-                                    onPressed: player.skipToPrevious,
-                                    icon: const Icon(
-                                      Icons.skip_previous_rounded,
-                                    ),
-                                  ),
-                                  FilledButton(
-                                    style: FilledButton.styleFrom(
-                                      minimumSize: const Size(76, 64),
-                                      shape: RoundedRectangleBorder(
-                                        borderRadius: BorderRadius.circular(
-                                          player.playing ? 18 : 34,
-                                        ),
-                                      ),
-                                    ),
-                                    onPressed: player.toggle,
-                                    child: Icon(
-                                      player.playing
-                                          ? Icons.pause_rounded
-                                          : Icons.play_arrow_rounded,
-                                      size: 34,
-                                      semanticLabel: player.playing
-                                          ? '暂停'
-                                          : '播放',
-                                    ),
-                                  ),
-                                  IconButton(
-                                    tooltip: '下一首',
-                                    iconSize: 32,
-                                    onPressed: player.skipToNext,
-                                    icon: const Icon(Icons.skip_next_rounded),
-                                  ),
-                                  IconButton(
-                                    tooltip: '播放队列',
-                                    onPressed: () => _showQueue(context, model),
-                                    icon: const Icon(Icons.queue_music_rounded),
-                                  ),
-                                ],
-                              ),
-                              const SizedBox(height: 20),
-                              Wrap(
-                                alignment: WrapAlignment.center,
-                                spacing: 10,
-                                runSpacing: 6,
-                                children: [
-                                  ActionChip(
-                                    avatar: const Icon(
-                                      Icons.chat_bubble_outline_rounded,
-                                    ),
-                                    label: const Text('评论'),
-                                    onPressed: track == null
-                                        ? null
-                                        : () => _showComments(
-                                            context,
-                                            model.api,
-                                            track,
-                                          ),
-                                  ),
-                                  ActionChip(
-                                    avatar: const Icon(Icons.timer_outlined),
-                                    label: Text(
-                                      player.sleepUntil == null ? '定时' : '定时已开',
-                                    ),
-                                    onPressed: () =>
-                                        _showSleep(context, player),
-                                  ),
-                                  ActionChip(
-                                    avatar: const Icon(Icons.lyrics_outlined),
-                                    label: const Text('歌词'),
-                                    onPressed: track == null
-                                        ? null
-                                        : () => _showLyrics(
-                                            context,
-                                            player,
-                                            track,
-                                          ),
-                                  ),
-                                ],
+                              TextButton(
+                                onPressed: player.play,
+                                child: const Text('重试'),
                               ),
                             ],
                           ),
+                        _Progress(player: player),
+                        const SizedBox(height: 8),
+                        Wrap(
+                          alignment: WrapAlignment.spaceEvenly,
+                          crossAxisAlignment: WrapCrossAlignment.center,
+                          runSpacing: 6,
+                          children: [
+                            IconButton(
+                              tooltip: player.mode.label,
+                              onPressed: () => player.changeMode(
+                                PlayMode.values[(player.mode.index + 1) %
+                                    PlayMode.values.length],
+                              ),
+                              icon: Icon(modeIcon(player.mode)),
+                            ),
+                            IconButton(
+                              tooltip: '上一首',
+                              iconSize: 32,
+                              onPressed: player.skipToPrevious,
+                              icon: const Icon(Icons.skip_previous_rounded),
+                            ),
+                            FilledButton(
+                              style: FilledButton.styleFrom(
+                                minimumSize: const Size(76, 64),
+                                shape: RoundedRectangleBorder(
+                                  borderRadius: BorderRadius.circular(
+                                    player.playing ? 18 : 34,
+                                  ),
+                                ),
+                              ),
+                              onPressed: player.toggle,
+                              child: Icon(
+                                player.playing
+                                    ? Icons.pause_rounded
+                                    : Icons.play_arrow_rounded,
+                                size: 34,
+                                semanticLabel: player.playing ? '暂停' : '播放',
+                              ),
+                            ),
+                            IconButton(
+                              tooltip: '下一首',
+                              iconSize: 32,
+                              onPressed: player.skipToNext,
+                              icon: const Icon(Icons.skip_next_rounded),
+                            ),
+                            IconButton(
+                              tooltip: '播放队列',
+                              onPressed: () => _showQueue(context, model),
+                              icon: const Icon(Icons.queue_music_rounded),
+                            ),
+                          ],
+                        ),
+                        const SizedBox(height: 20),
+                        Wrap(
+                          alignment: WrapAlignment.center,
+                          spacing: 10,
+                          runSpacing: 6,
+                          children: [
+                            ActionChip(
+                              avatar: const Icon(
+                                Icons.chat_bubble_outline_rounded,
+                              ),
+                              label: const Text('评论'),
+                              onPressed: track == null
+                                  ? null
+                                  : () => _showComments(
+                                      context,
+                                      model.api,
+                                      track,
+                                    ),
+                            ),
+                            ActionChip(
+                              avatar: const Icon(Icons.timer_outlined),
+                              label: Text(
+                                player.sleepUntil == null ? '定时' : '定时已开',
+                              ),
+                              onPressed: () => _showSleep(context, player),
+                            ),
+                            ActionChip(
+                              avatar: const Icon(Icons.lyrics_outlined),
+                              label: const Text('歌词'),
+                              onPressed: track == null
+                                  ? null
+                                  : () => _showLyrics(context, player, track),
+                            ),
+                          ],
+                        ),
+                      ],
+                    );
+                    return SingleChildScrollView(
+                      padding: EdgeInsets.fromLTRB(side, 12, side, 22),
+                      child: Center(
+                        child: SizedBox(
+                          width: width,
+                          child: wide
+                              ? Row(
+                                  crossAxisAlignment: CrossAxisAlignment.center,
+                                  children: [
+                                    SizedBox(width: width * .4, child: cover),
+                                    const SizedBox(width: 28),
+                                    Expanded(child: controls),
+                                  ],
+                                )
+                              : Column(
+                                  children: [
+                                    cover,
+                                    const SizedBox(height: 20),
+                                    controls,
+                                  ],
+                                ),
                         ),
                       ),
                     );

@@ -11,6 +11,7 @@ import 'music_player.dart';
 import 'track.dart';
 
 const _recentlyPlayed = '最近播放';
+const wideLayoutWidth = 600.0;
 
 enum MusicPalette {
   coral('珊瑚红', Color(0xffd45e53)),
@@ -163,10 +164,25 @@ class _MusicHomeState extends State<MusicHome> {
 
   @override
   Widget build(BuildContext context) {
-    final titles = ['音乐库', '搜索', '设置'];
+    final wide = MediaQuery.sizeOf(context).width >= wideLayoutWidth;
+    const destinations = [
+      NavigationDestination(
+        icon: Icon(Icons.library_music_outlined),
+        selectedIcon: Icon(Icons.library_music_rounded),
+        label: '音乐库',
+      ),
+      NavigationDestination(icon: Icon(Icons.search_rounded), label: '搜索'),
+      NavigationDestination(
+        icon: Icon(Icons.settings_outlined),
+        selectedIcon: Icon(Icons.settings_rounded),
+        label: '设置',
+      ),
+    ];
+    void select(int index) => setState(() => selected = index);
+
     return Scaffold(
       appBar: AppBar(
-        title: Text(titles[selected]),
+        title: Text(destinations[selected].label),
         actions: [
           if (selected == 0)
             IconButton(
@@ -179,41 +195,54 @@ class _MusicHomeState extends State<MusicHome> {
             ),
         ],
       ),
-      body: IndexedStack(
-        index: selected,
-        children: [
-          LibraryScreen(
-            model: model,
-            onSearch: () => setState(() => selected = 1),
-          ),
-          TrackSearch(model: model),
-          SettingsScreen(model: model),
-        ],
+      body: SafeArea(
+        top: false,
+        bottom: false,
+        child: Row(
+          children: [
+            if (wide)
+              NavigationRail(
+                selectedIndex: selected,
+                onDestinationSelected: select,
+                labelType: NavigationRailLabelType.all,
+                scrollable: true,
+                destinations: [
+                  for (final destination in destinations)
+                    NavigationRailDestination(
+                      icon: destination.icon,
+                      selectedIcon: destination.selectedIcon,
+                      label: Text(destination.label),
+                    ),
+                ],
+              ),
+            Expanded(
+              key: const ValueKey('music-tabs'),
+              child: IndexedStack(
+                index: selected,
+                children: [
+                  LibraryScreen(model: model, onSearch: () => select(1)),
+                  TrackSearch(model: model),
+                  SettingsScreen(model: model),
+                ],
+              ),
+            ),
+          ],
+        ),
       ),
       bottomNavigationBar: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          MiniPlayer(model: model),
-          NavigationBar(
-            selectedIndex: selected,
-            onDestinationSelected: (index) => setState(() => selected = index),
-            destinations: const [
-              NavigationDestination(
-                icon: Icon(Icons.library_music_outlined),
-                selectedIcon: Icon(Icons.library_music_rounded),
-                label: '音乐库',
-              ),
-              NavigationDestination(
-                icon: Icon(Icons.search_rounded),
-                label: '搜索',
-              ),
-              NavigationDestination(
-                icon: Icon(Icons.settings_outlined),
-                selectedIcon: Icon(Icons.settings_rounded),
-                label: '设置',
-              ),
-            ],
+          SafeArea(
+            top: false,
+            bottom: wide,
+            child: MiniPlayer(model: model),
           ),
+          if (!wide)
+            NavigationBar(
+              selectedIndex: selected,
+              onDestinationSelected: select,
+              destinations: destinations,
+            ),
         ],
       ),
     );

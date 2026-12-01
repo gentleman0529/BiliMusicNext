@@ -11,6 +11,7 @@ import 'package:bili_music_next/bili_client.dart';
 import 'package:bili_music_next/lyrics.dart';
 import 'package:bili_music_next/main.dart';
 import 'package:bili_music_next/music_library.dart';
+import 'package:bili_music_next/music_panels.dart';
 import 'package:bili_music_next/music_player.dart';
 import 'package:bili_music_next/music_screens.dart';
 import 'package:bili_music_next/shuffle_cycle.dart';
@@ -47,14 +48,34 @@ class _MemoryPreferences implements SharedPreferencesAsync {
 }
 
 class _IdlePlayer implements MusicPlayer {
+  _IdlePlayer([this.now]);
+
   @override
   final changed = ValueNotifier<int>(0);
   @override
-  Track? get now => null;
+  final Track? now;
   @override
   int get quality => 30280;
   @override
   bool get roaming => false;
+  @override
+  bool get playing => false;
+  @override
+  bool get loading => false;
+  @override
+  String? get error => null;
+  @override
+  Duration get length => const Duration(minutes: 3);
+  @override
+  Duration get position => Duration.zero;
+  @override
+  Stream<Duration> get positions => const Stream.empty();
+  @override
+  int get actualQuality => 0;
+  @override
+  PlayMode get mode => PlayMode.sequence;
+  @override
+  DateTime? get sleepUntil => null;
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
@@ -209,4 +230,46 @@ void main() {
     expect(reopened.palette, MusicPalette.teal);
     expect(reopened.themeMode, ThemeMode.light);
   });
+
+  for (final viewport in [
+    const Size(280, 560),
+    const Size(360, 792),
+    const Size(640, 360),
+    const Size(600, 600),
+    const Size(960, 600),
+  ]) {
+    testWidgets('${viewport.width}×${viewport.height} 导航和播放控件适配', (
+      tester,
+    ) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = viewport;
+      addTearDown(tester.view.reset);
+      final api = BiliClient(
+        client: MockClient((_) async => http.Response('', 404)),
+      );
+      final player = _IdlePlayer(track);
+      final model = AppModel(player, MusicLibrary(_MemoryPreferences()), api);
+
+      await tester.pumpWidget(MusicApp(model: model));
+      final wide = viewport.width >= 600;
+      expect(
+        find.byType(wide ? NavigationRail : NavigationBar),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+
+      await tester.tap(find.text(track.title));
+      await tester.pumpAndSettle();
+      expect(find.byType(NowPlaying), findsOneWidget);
+      expect(find.byTooltip('上一首'), findsOneWidget);
+      expect(find.byTooltip('下一首'), findsOneWidget);
+      if (wide) {
+        final art = tester.getCenter(find.byType(Cover));
+        final previous = tester.getCenter(find.byTooltip('上一首'));
+        expect(art.dx, lessThan(previous.dx));
+        expect(previous.dy, inInclusiveRange(0, viewport.height));
+      }
+      expect(tester.takeException(), isNull);
+    });
+  }
 }
