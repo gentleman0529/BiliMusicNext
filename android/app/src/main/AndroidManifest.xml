@@ -44,7 +44,7 @@
                 <action android:name="android.intent.action.MEDIA_BUTTON"/>
             </intent-filter>
         </receiver>
-        <receiver android:name=".PlaybackWidget" android:exported="false" android:label="哔哩 Music">
+        <receiver android:name=".PlaybackWidget" android:exported="false" android:label="Music">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>
             </intent-filter>

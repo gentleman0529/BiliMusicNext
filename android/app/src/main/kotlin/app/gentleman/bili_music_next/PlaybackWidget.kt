@@ -12,6 +12,8 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.LinearGradient
 import android.graphics.Paint
+import android.graphics.BitmapShader
+import android.graphics.Matrix
 import android.graphics.Shader
 import android.os.Handler
 import android.os.Looper
@@ -97,7 +99,7 @@ class PlaybackWidget : AppWidgetProvider() {
                     val cover = readCover(url) ?: return@execute
                     if (prefs.getString("url", "") != url) return@execute
                     val tint = blurredCover(cover)
-                    image = cover
+                    image = vinylCover(cover)
                     texture = tint
                     imageUrl = url
                     render(app)
@@ -146,6 +148,38 @@ class PlaybackWidget : AppWidgetProvider() {
             return soft
         }
 
+        private fun vinylCover(cover: Bitmap): Bitmap {
+            val bitmap = Bitmap.createBitmap(184, 184, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bitmap)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+            paint.shader = LinearGradient(
+                12f, 6f, 174f, 178f,
+                Color.rgb(54, 47, 59), Color.rgb(16, 14, 21),
+                Shader.TileMode.CLAMP
+            )
+            canvas.drawCircle(92f, 92f, 87f, paint)
+            paint.shader = null
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = 1.9f
+            paint.color = Color.argb(92, 255, 245, 237)
+            for (radius in listOf(86f, 76f, 66f, 56f)) {
+                canvas.drawCircle(92f, 92f, radius, paint)
+            }
+            paint.style = Paint.Style.FILL
+            paint.isFilterBitmap = true
+            paint.shader = BitmapShader(cover, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
+                setLocalMatrix(Matrix().apply {
+                    setScale(68f / cover.width, 68f / cover.height)
+                    postTranslate(58f, 58f)
+                })
+            }
+            canvas.drawCircle(92f, 92f, 34f, paint)
+            paint.shader = null
+            paint.color = Color.rgb(28, 24, 33)
+            canvas.drawCircle(92f, 92f, 5f, paint)
+            return bitmap
+        }
+
         private fun render(context: Context) {
             val manager = AppWidgetManager.getInstance(context)
             val component = ComponentName(context, PlaybackWidget::class.java)
@@ -154,7 +188,8 @@ class PlaybackWidget : AppWidgetProvider() {
             val playing = prefs.getBoolean("playing", false)
             val selectedUrl = prefs.getString("url", "").orEmpty()
             val views = RemoteViews(context.packageName, R.layout.now_playing_widget)
-            views.setTextViewText(R.id.widget_title, prefs.getString("title", "哔哩 Music"))
+            val title = prefs.getString("title", null)
+            views.setTextViewText(R.id.widget_title, if (title == "哔哩 Music" && selectedUrl.isEmpty()) "Music" else title ?: "Music")
             views.setTextViewText(R.id.widget_author, prefs.getString("author", "点此打开播放器"))
             views.setImageViewResource(R.id.widget_play, if (playing) R.drawable.ic_widget_pause else R.drawable.ic_widget_play)
             views.setContentDescription(R.id.widget_play, if (playing) "暂停" else "播放")
@@ -169,7 +204,7 @@ class PlaybackWidget : AppWidgetProvider() {
                 views.setImageViewBitmap(R.id.widget_cover, image)
                 views.setImageViewBitmap(R.id.widget_texture, texture)
             } else {
-                views.setImageViewResource(R.id.widget_cover, R.drawable.ic_music_mark)
+                views.setImageViewResource(R.id.widget_cover, R.drawable.ic_widget_vinyl)
                 views.setImageViewResource(R.id.widget_texture, android.R.color.transparent)
             }
             val open = Intent(context, MainActivity::class.java)

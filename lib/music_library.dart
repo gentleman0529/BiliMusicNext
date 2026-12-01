@@ -219,6 +219,27 @@ class MusicLibrary extends ChangeNotifier {
         ],
       );
 
+  Future<int> mergeRemotePlaylist(
+    String id,
+    String title,
+    List<Track> tracks,
+  ) async {
+    final existing = _data.playlists.where((item) => item.id == id).firstOrNull;
+    final seen =
+        existing?.tracks.map((track) => track.video).toSet() ?? <String>{};
+    final added = tracks.where((track) => seen.add(track.video)).toList();
+    if (existing == null) {
+      await update(
+        playlists: [NamedPlaylist(id, title, added), ..._data.playlists],
+      );
+    } else if (added.isNotEmpty) {
+      await savePlaylist(
+        NamedPlaylist(id, existing.name, [...existing.tracks, ...added]),
+      );
+    }
+    return added.length;
+  }
+
   Future<void> savePlaylist(NamedPlaylist value) => update(
     playlists: [
       for (final item in _data.playlists) item.id == value.id ? value : item,

@@ -470,7 +470,7 @@ class MusicPlayer extends BaseAudioHandler {
     if (defaultTargetPlatform != TargetPlatform.android) return;
     try {
       await platform.invokeMethod<void>('widget', {
-        'title': now?.title ?? '哔哩 Music',
+        'title': now?.title ?? 'Music',
         'author': now?.author ?? '点此打开播放器',
         'art': now?.cover ?? '',
         'playing': playing,

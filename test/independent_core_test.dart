@@ -77,6 +77,8 @@ class _IdlePlayer implements MusicPlayer {
   @override
   DateTime? get sleepUntil => null;
   @override
+  void restoreQueue() {}
+  @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
@@ -229,6 +231,136 @@ void main() {
     await reopened.restore();
     expect(reopened.palette, MusicPalette.teal);
     expect(reopened.themeMode, ThemeMode.light);
+  });
+
+  testWidgets('B 站收藏夹导入后同步复用歌单，并保留本地歌曲', (tester) async {
+    var syncRun = 0;
+    final api = BiliClient(
+      client: MockClient((request) async {
+        expect(request.headers['cookie'], 'SESSDATA=fixture');
+        final data = switch (request.url.path) {
+          '/x/web-interface/nav' => {'isLogin': true, 'mid': 101},
+          '/x/v3/fav/folder/created/list-all' => {
+            'list': [
+              {'id': 42, 'title': '我的 B 站收藏夹', 'media_count': 2},
+            ],
+          },
+          '/x/v3/fav/folder/collected/list' => {
+            'list': [
+              {'id': 84, 'title': '收藏别人的歌单', 'media_count': 1},
+            ],
+            'has_more': false,
+          },
+          '/x/v3/fav/resource/list' => {
+            'medias': [
+              {'bvid': track.video, 'title': track.title},
+              if (++syncRun > 1) {'bvid': 'extra', 'title': '第二首'},
+            ],
+            'has_more': false,
+          },
+          _ => throw StateError(request.url.toString()),
+        };
+        return http.Response.bytes(
+          utf8.encode(jsonEncode({'code': 0, 'data': data})),
+          200,
+        );
+      }),
+    )..sessionCookie = 'SESSDATA=fixture';
+    final library = MusicLibrary(_MemoryPreferences());
+    final model = AppModel(_IdlePlayer(), library, api);
+    await tester.pumpWidget(MusicApp(model: model));
+    await tester.tap(find.text('B 站同步'));
+    await tester.pumpAndSettle();
+    expect(find.text('我的 B 站收藏夹'), findsOneWidget);
+    expect(find.text('收藏别人的歌单'), findsOneWidget);
+    final ownFolder = find.ancestor(
+      of: find.text('我的 B 站收藏夹'),
+      matching: find.byType(ListTile),
+    );
+    await tester.tap(find.descendant(of: ownFolder, matching: find.text('导入')));
+    await tester.pumpAndSettle();
+
+    final first = library.data.playlists.single;
+    expect(first.id, 'bili-favorite:101:42');
+    expect(first.tracks.map((song) => song.title), [track.title]);
+    await library.savePlaylist(
+      NamedPlaylist(first.id, '我重命名的歌单', [
+        ...first.tracks,
+        const Track(video: 'local', title: '本地手动添加'),
+      ]),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.descendant(of: ownFolder, matching: find.text('同步')));
+    await tester.pumpAndSettle();
+
+    final synced = library.data.playlists.single;
+    expect(synced.id, first.id);
+    expect(synced.name, '我重命名的歌单');
+    expect(synced.tracks.map((song) => song.title), [
+      track.title,
+      '本地手动添加',
+      '第二首',
+    ]);
+  });
+
+  test('收藏夹第二页失败时不会返回不完整的同步结果', () async {
+    final api = BiliClient(
+      client: MockClient((request) async {
+        final first = request.url.queryParameters['pn'] == '1';
+        return http.Response(
+          jsonEncode(
+            first
+                ? {
+                    'code': 0,
+                    'data': {
+                      'medias': [
+                        {'bvid': track.video, 'title': 'Test'},
+                      ],
+                      'has_more': true,
+                    },
+                  }
+                : {'code': -412, 'message': 'Retry'},
+          ),
+          200,
+        );
+      }),
+    );
+    await expectLater(api.favoriteFolder('42'), throwsA(isA<BiliException>()));
+  });
+
+  testWidgets('导入音乐库确认旧版备份数量后才写入', (tester) async {
+    final api = BiliClient(
+      client: MockClient((_) async => http.Response('', 404)),
+    );
+    final library = MusicLibrary(_MemoryPreferences());
+    final model = AppModel(_IdlePlayer(), library, api);
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(platform, (call) async {
+      expect(call.method, 'importLibrary');
+      return jsonEncode({
+        'favorites': jsonEncode([
+          {'id': track.video, 'cid': track.part, 'title': track.title},
+        ]),
+        'play_history': '[]',
+      });
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(platform, null));
+    await tester.pumpWidget(MusicApp(model: model));
+    await tester.tap(find.text('设置'));
+    await tester.pumpAndSettle();
+    final importItem = find.text('导入音乐库');
+    await tester.scrollUntilVisible(
+      importItem,
+      180,
+      scrollable: find.byType(Scrollable).last,
+    );
+    await tester.tap(importItem);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('备份包含 1 首收藏'), findsOneWidget);
+    expect(library.data.favorites, isEmpty);
+    await tester.tap(find.widgetWithText(FilledButton, '导入'));
+    await tester.pumpAndSettle();
+    expect(library.data.favorites.single.part, track.part);
   });
 
   for (final viewport in [

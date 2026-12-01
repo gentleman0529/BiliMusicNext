@@ -890,7 +890,7 @@ class SettingsScreen extends StatelessWidget {
             model.api.sessionCookie.isEmpty ? '用哔哩哔哩客户端扫码' : '查看账号或退出登录',
           ),
           onTap: () => Navigator.of(context).push<void>(
-            MaterialPageRoute(builder: (_) => _LoginScreen(model: model)),
+            MaterialPageRoute(builder: (_) => BiliLoginScreen(model: model)),
           ),
         ),
         const _Group('外观与播放'),
@@ -954,13 +954,13 @@ class SettingsScreen extends StatelessWidget {
         ListTile(
           leading: const Icon(Icons.file_open_rounded),
           title: const Text('导入音乐库'),
-          subtitle: const Text('支持旧版歌单、收藏、历史与队列备份'),
+          subtitle: const Text('选择旧版「数据迁移」导出的 JSON 备份'),
           onTap: () => _import(context),
         ),
         const ListTile(
           leading: Icon(Icons.widgets_outlined),
           title: Text('4×2 桌面组件'),
-          subtitle: Text('在桌面长按空白处，添加「哔哩 Music」组件。'),
+          subtitle: Text('在桌面长按空白处，添加「Music」组件。'),
         ),
       ],
     ),
@@ -1049,14 +1049,19 @@ class _Group extends StatelessWidget {
   );
 }
 
-class _LoginScreen extends StatefulWidget {
-  const _LoginScreen({required this.model});
+class BiliLoginScreen extends StatefulWidget {
+  const BiliLoginScreen({
+    super.key,
+    required this.model,
+    this.closeAfterLogin = false,
+  });
   final AppModel model;
+  final bool closeAfterLogin;
   @override
-  State<_LoginScreen> createState() => _LoginScreenState();
+  State<BiliLoginScreen> createState() => _LoginScreenState();
 }
 
-class _LoginScreenState extends State<_LoginScreen> {
+class _LoginScreenState extends State<BiliLoginScreen> {
   Timer? timer;
   String address = '';
   String hint = '正在获取二维码…';
@@ -1109,7 +1114,12 @@ class _LoginScreenState extends State<_LoginScreen> {
         switch (result.code) {
           case 0:
             await widget.model.storeSession(result.cookie);
-            if (mounted) unawaited(_start());
+            if (!mounted) return;
+            if (widget.closeAfterLogin) {
+              Navigator.pop(context);
+            } else {
+              unawaited(_start());
+            }
           case 86038:
             setState(() {
               address = '';

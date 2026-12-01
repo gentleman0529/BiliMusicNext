@@ -13,6 +13,33 @@ class BiliException implements Exception {
   String toString() => message;
 }
 
+class BiliLoginRequired extends BiliException {
+  const BiliLoginRequired() : super('请先登录 B 站账号');
+}
+
+class BiliFavoriteFolder {
+  const BiliFavoriteFolder({
+    required this.id,
+    required this.title,
+    required this.count,
+    this.followed = false,
+  });
+
+  final String id;
+  final String title;
+  final int count;
+  final bool followed;
+
+  String playlistId(String accountId) => 'bili-favorite:$accountId:$id';
+}
+
+class BiliFavoriteCatalog {
+  const BiliFavoriteCatalog(this.accountId, this.folders, {this.followedError});
+  final String accountId;
+  final List<BiliFavoriteFolder> folders;
+  final String? followedError;
+}
+
 class BiliClient {
   BiliClient({http.Client? client}) : _client = client ?? http.Client();
 
@@ -354,21 +381,96 @@ class BiliClient {
     return (code: code, cookie: cookies);
   }
 
+  Future<BiliFavoriteCatalog> favoriteCatalog() async {
+    final activeSession = sessionCookie;
+    if (activeSession.isEmpty) throw const BiliLoginRequired();
+    final profile = await account();
+    final owner = string(profile['mid']);
+    if (profile['isLogin'] != true ||
+        number(owner) <= 0 ||
+        sessionCookie != activeSession) {
+      throw const BiliLoginRequired();
+    }
+    final created = await _get(
+      '/x/v3/fav/folder/created/list-all',
+      query: {'up_mid': owner},
+    );
+    final folders = <String, BiliFavoriteFolder>{};
+    void collect(Object? items, {required bool followed}) {
+      for (final item in array(items).map(object)) {
+        final id = string(item['id'] ?? item['media_id']);
+        final title = string(item['title']);
+        if (number(id) <= 0 || title.isEmpty) continue;
+        folders.putIfAbsent(
+          id,
+          () => BiliFavoriteFolder(
+            id: id,
+            title: title,
+            count: number(item['media_count']),
+            followed: followed,
+          ),
+        );
+      }
+    }
+
+    collect(created['list'], followed: false);
+    String? followedError;
+    try {
+      for (var page = 1; ; page++) {
+        final count = folders.length;
+        final data = await _get(
+          '/x/v3/fav/folder/collected/list',
+          query: {
+            'up_mid': owner,
+            'pn': '$page',
+            'ps': '20',
+            'platform': 'web',
+          },
+        );
+        final items = array(data['list']);
+        collect(items, followed: true);
+        final hasMore =
+            data['has_more'] == true ||
+            data['has_more'] == 1 ||
+            (data['has_more'] == null &&
+                (number(data['count']) > page * 20 || items.length >= 20));
+        if (!hasMore ||
+            items.isEmpty ||
+            (page > 1 && folders.length == count)) {
+          break;
+        }
+      }
+    } on Exception {
+      followedError = '暂时无法读取已收藏的收藏夹';
+    }
+    if (sessionCookie != activeSession) throw const BiliLoginRequired();
+    return BiliFavoriteCatalog(
+      owner,
+      folders.values.toList(),
+      followedError: followedError,
+    );
+  }
+
   Future<List<Track>> favoriteFolder(String id) async {
     final tracks = <Track>[];
+    final seen = <String>{};
     for (var page = 1; ; page++) {
       final data = await _get(
         '/x/v3/fav/resource/list',
         query: {'media_id': id, 'pn': '$page', 'ps': '20', 'platform': 'web'},
       );
       final entries = array(data['medias']);
+      final countBeforePage = seen.length;
       for (final item in entries.map(object)) {
-        if (string(item['bvid']).isEmpty || number(item['attr']) & 1 != 0) {
+        final video = string(item['bvid']);
+        if (video.isEmpty ||
+            !seen.add(video) ||
+            number(item['attr']) & 1 != 0) {
           continue;
         }
         tracks.add(
           Track(
-            video: string(item['bvid']),
+            video: video,
             title: string(item['title']),
             aid: number(item['id']),
             cover: webUrl(string(item['cover'])),
@@ -377,7 +479,11 @@ class BiliClient {
           ),
         );
       }
-      if (data['has_more'] != true || entries.isEmpty) return tracks;
+      final hasMore = data['has_more'] == true || data['has_more'] == 1;
+      if (!hasMore) return tracks;
+      if (entries.isEmpty || (page > 1 && countBeforePage == seen.length)) {
+        throw const BiliException('收藏夹分页响应不完整，请重试');
+      }
     }
   }
 

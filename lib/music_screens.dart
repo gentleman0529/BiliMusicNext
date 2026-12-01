@@ -5,6 +5,7 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'bili_client.dart';
+import 'bili_sync_screen.dart';
 import 'music_library.dart';
 import 'music_panels.dart';
 import 'music_player.dart';
@@ -331,39 +332,13 @@ class LibraryScreen extends StatelessWidget {
                 ),
               ),
               TextButton.icon(
-                onPressed: () async {
-                  final result = await textPrompt(
-                    context,
-                    '导入 B 站收藏夹',
-                    '收藏夹链接或 fid',
-                  );
-                  if (result == null || !context.mounted) return;
-                  final uri = Uri.tryParse(result);
-                  final id = uri?.queryParameters['fid'] ?? result;
-                  if (int.tryParse(id) == null) {
-                    message(context, '未找到收藏夹编号');
-                    return;
-                  }
-                  message(context, '正在导入收藏夹');
-                  try {
-                    final tracks = await model.api.favoriteFolder(id);
-                    if (tracks.isEmpty) {
-                      if (context.mounted) message(context, '收藏夹里没有可导入的投稿');
-                    } else {
-                      await model.library.addPlaylist(
-                        'B 站收藏夹 $id',
-                        tracks: tracks,
-                      );
-                      if (context.mounted) {
-                        message(context, '已导入 ${tracks.length} 首');
-                      }
-                    }
-                  } catch (error) {
-                    if (context.mounted) message(context, error.toString());
-                  }
-                },
-                icon: const Icon(Icons.playlist_add),
-                label: const Text('导入收藏夹'),
+                onPressed: () => Navigator.of(context).push<void>(
+                  MaterialPageRoute(
+                    builder: (_) => BiliSyncScreen(model: model),
+                  ),
+                ),
+                icon: const Icon(Icons.sync_rounded),
+                label: const Text('B 站同步'),
               ),
             ],
           ),
