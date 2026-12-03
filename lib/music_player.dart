@@ -47,7 +47,7 @@ class MusicPlayer extends BaseAudioHandler {
   final changed = ValueNotifier<int>(0);
   final _backStack = <String>[];
   final _forwardStack = <String>[];
-  final _downloading = <String>{};
+  final _downloading = <String, Track>{};
   Future<void> _sourceChanges = Future<void>.value();
   var _requestNumber = 0;
   var _installedSource = 0;
@@ -70,7 +70,7 @@ class MusicPlayer extends BaseAudioHandler {
   Duration get length =>
       _audio.duration ?? Duration(seconds: now?.seconds ?? 0);
   bool get playing => loading ? _desiredPlaying : _audio.playing;
-  bool downloading(Track track) => _downloading.contains(track.video);
+  bool downloading(Track track) => _downloading.values.any(track.matches);
 
   Future<void> initialize() async {
     final session = await AudioSession.instance;
@@ -97,6 +97,7 @@ class MusicPlayer extends BaseAudioHandler {
     if (value == mode) return;
     mode = value;
     _shuffle.reset();
+    _backStack.clear();
     _forwardStack.clear();
     _announce();
     _publishWidget();
@@ -122,12 +123,12 @@ class MusicPlayer extends BaseAudioHandler {
     _shuffle.reset();
     _queueChanged();
     await _open(
-      _items[start ?? (mode == PlayMode.shuffle ? _shuffleIndex() : 0)],
+      _items[start ?? (mode == PlayMode.shuffle ? _shuffleIndex(-1) : 0)],
     );
   }
 
   Future<void> playTrack(Track track) {
-    if (!_items.any(track.matches)) {
+    if (!_items.any((item) => item.key == track.key)) {
       _items = [..._items, track];
       _queueChanged();
     }
@@ -160,12 +161,14 @@ class MusicPlayer extends BaseAudioHandler {
 
   int get _currentIndex {
     final track = now;
-    return track == null ? -1 : _items.indexWhere(track.matches);
+    return track == null
+        ? -1
+        : _items.indexWhere((item) => item.key == track.key);
   }
 
-  int _shuffleIndex() => _shuffle.choose(
+  int _shuffleIndex(int current) => _shuffle.choose(
     _items,
-    current: _currentIndex,
+    current: current,
     counts: library.data.playCounts,
     lastPlayed: library.data.lastPlayed,
     now: DateTime.now(),
@@ -173,7 +176,10 @@ class MusicPlayer extends BaseAudioHandler {
 
   Future<void> _open(Track track, {bool rememberPrevious = false}) async {
     final previous = now;
-    if (rememberPrevious && previous != null && !previous.matches(track)) {
+    if (mode == PlayMode.shuffle &&
+        rememberPrevious &&
+        previous != null &&
+        !previous.matches(track)) {
       _backStack.add(previous.key);
     }
     final request = ++_requestNumber;
@@ -186,10 +192,11 @@ class MusicPlayer extends BaseAudioHandler {
     _publishWidget();
     try {
       await _audio.pause();
-      final cached = library.localFile(track);
-      final path = cached?.availablePath;
-      final resolved = path != null ? cached!.track : await api.resolve(track);
+      var cached = library.localFile(track);
+      final resolved = cached?.track ?? await api.resolve(track);
       if (request != _requestNumber) return;
+      cached ??= library.localFile(resolved);
+      final path = cached?.path;
       final audio = path != null
           ? (Uri.file(path), cached!.quality)
           : await api.audio(resolved, quality: quality);
@@ -208,13 +215,18 @@ class MusicPlayer extends BaseAudioHandler {
         _installedSource = request;
         now = resolved;
         actualQuality = audio.$2;
-        final index = _items.indexWhere(resolved.matches);
+        final index = _items.indexWhere((item) => item.key == track.key);
         if (index >= 0) {
-          _items[index] = resolved;
-          _queueChanged();
+          if (resolved.key != track.key &&
+              _items.any((item) => item.key == resolved.key)) {
+            _items.removeAt(index);
+          } else {
+            _items[index] = resolved;
+          }
+          _publishQueue();
         }
         mediaItem.add(_asMediaItem(resolved));
-        _persist(library.recordPlay(resolved));
+        _persist(library.recordPlay(resolved, queue: List.of(_items)));
         if (_desiredPlaying) _beginAudio(request);
       });
       _sourceChanges = load.then<void>((_) {}, onError: (Object _) {});
@@ -245,6 +257,7 @@ class MusicPlayer extends BaseAudioHandler {
     _desiredPlaying = true;
     if (loading) {
       _announce();
+      _publishWidget();
       return;
     }
     if (now == null) {
@@ -260,6 +273,7 @@ class MusicPlayer extends BaseAudioHandler {
   Future<void> pause() async {
     _desiredPlaying = false;
     _announce();
+    if (loading) _publishWidget();
     await _audio.pause();
   }
 
@@ -292,7 +306,10 @@ class MusicPlayer extends BaseAudioHandler {
         final next = _items.indexWhere((track) => track.key == key);
         if (next >= 0) return _open(_items[next], rememberPrevious: true);
       }
-      return _open(_items[_shuffleIndex()], rememberPrevious: true);
+      return _open(
+        _items[_shuffleIndex(_currentIndex)],
+        rememberPrevious: true,
+      );
     }
     return _open(_items[(_currentIndex + 1) % _items.length]);
   }
@@ -362,7 +379,8 @@ class MusicPlayer extends BaseAudioHandler {
   }
 
   Future<void> download(Track track) async {
-    if (!_downloading.add(track.video)) return;
+    if (downloading(track)) return;
+    _downloading[track.key] = track;
     _announce();
     File? temporary;
     final client = http.Client();
@@ -387,14 +405,20 @@ class MusicPlayer extends BaseAudioHandler {
           .pipe(temporary.openWrite());
       final file = await temporary.rename(path);
       await library.storeFile(
-        LocalAudio(resolved, path, audio.$2, await file.length()),
+        LocalAudio(
+          resolved,
+          path,
+          audio.$2,
+          await file.length(),
+          isDefaultPart: track.part.isEmpty,
+        ),
       );
     } finally {
       client.close();
       try {
         if (await temporary?.exists() == true) await temporary!.delete();
       } finally {
-        _downloading.remove(track.video);
+        _downloading.remove(track.key);
         _announce();
       }
     }

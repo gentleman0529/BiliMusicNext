@@ -2,6 +2,7 @@ import 'dart:convert';
 
 import 'package:http/http.dart' as http;
 
+import 'bili_client.dart';
 import 'track.dart';
 
 class LyricLine {
@@ -11,9 +12,10 @@ class LyricLine {
 }
 
 class TrackLyrics {
-  const TrackLyrics(this.timed, this.plain);
+  const TrackLyrics(this.timed, this.plain, {this.source = ''});
   final List<LyricLine> timed;
   final String plain;
+  final String source;
 
   static List<LyricLine> parse(String value) {
     final tag = RegExp(r'\[(\d+):(\d{2})(?:[.:](\d{1,3}))?\]');
@@ -40,33 +42,102 @@ class TrackLyrics {
     return lines..sort((a, b) => a.start.compareTo(b.start));
   }
 
-  static Future<TrackLyrics> fetch(Track track) async {
-    final query = {
-      'track_name': track.title,
-      if (track.author.isNotEmpty) 'artist_name': track.author,
-    };
-    final endpoint = Uri.https('lrclib.net', '/api/search', query);
-    final response = await http
-        .get(
-          endpoint,
-          headers: {'User-Agent': 'BiliMusicNext/0.1 (Android music player)'},
-        )
-        .timeout(const Duration(seconds: 12));
+  static Future<TrackLyrics> fetch(
+    Track track,
+    BiliClient bili, {
+    http.Client? client,
+  }) async {
+    try {
+      final subtitles = await bili.subtitles(track);
+      final lines = <LyricLine>[];
+      for (final row in subtitles) {
+        final start = double.tryParse(string(row['from']));
+        final text = string(row['content']).trim();
+        if (start == null || !start.isFinite || start < 0 || text.isEmpty) {
+          continue;
+        }
+        lines.add(
+          LyricLine(Duration(milliseconds: (start * 1000).round()), text),
+        );
+      }
+      if (lines.isNotEmpty) {
+        lines.sort((a, b) => a.start.compareTo(b.start));
+        return TrackLyrics(lines, '', source: 'B 站投稿字幕');
+      }
+    } on Exception {
+      // A missing or unavailable subtitle does not prevent the lyrics lookup.
+    }
+    final title = track.title.trim().replaceFirst(
+      RegExp(r'^《[^》]+》[^|｜]*EP\s*[|｜]\s*', caseSensitive: false),
+      '',
+    );
+    if (title.isEmpty) return const TrackLyrics([], '');
+    final endpoint = Uri.https('lrclib.net', '/api/search', {
+      'track_name': title,
+    });
+    final lyricsClient = client ?? http.Client();
+    final http.Response response;
+    try {
+      response = await lyricsClient
+          .get(
+            endpoint,
+            headers: {'User-Agent': 'BiliMusicNext/0.1 (Android music player)'},
+          )
+          .timeout(const Duration(seconds: 12));
+    } finally {
+      if (client == null) lyricsClient.close();
+    }
     if (response.statusCode != 200) throw const FormatException('歌词服务暂不可用');
-    final title = track.title.trim().toLowerCase();
+    String normalize(String value) =>
+        value.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
+    final titleKey = normalize(title);
+    final author = normalize(track.author);
     final alternatives = array(jsonDecode(utf8.decode(response.bodyBytes)))
         .map(object);
-    final matches = alternatives.where((row) {
-      if (string(row['trackName']).trim().toLowerCase() != title) return false;
-      final seconds = (row['duration'] as num?)?.round() ?? 0;
-      return seconds == 0 ||
-          track.seconds == 0 ||
-          (track.seconds - seconds).abs() <= 12;
+    final candidates =
+        <
+          ({
+            TrackLyrics lyrics,
+            String artist,
+            bool exactArtist,
+            double difference,
+          })
+        >[];
+    for (final row in alternatives) {
+      if (normalize(string(row['trackName'])) != titleKey) continue;
+      final artist = normalize(string(row['artistName']));
+      final exactArtist = author.isNotEmpty && author == artist;
+      final seconds = double.tryParse(string(row['duration'])) ?? 0;
+      final difference = seconds > 0 && track.seconds > 0
+          ? (track.seconds - seconds).abs()
+          : double.infinity;
+      if (difference > (exactArtist ? 12 : 5) &&
+          !(exactArtist && difference == double.infinity)) {
+        continue;
+      }
+      final timed = parse(string(row['syncedLyrics']));
+      final plain = string(row['plainLyrics']).trim();
+      if (timed.isEmpty && plain.isEmpty) continue;
+      candidates.add((
+        lyrics: TrackLyrics(timed, plain, source: 'LRCLIB'),
+        artist: artist,
+        exactArtist: exactArtist,
+        difference: difference,
+      ));
+    }
+    if (candidates.any((candidate) => candidate.exactArtist)) {
+      candidates.removeWhere((candidate) => !candidate.exactArtist);
+    } else if (candidates.map((candidate) => candidate.artist).toSet().length >
+        1) {
+      return const TrackLyrics([], '');
+    }
+    candidates.sort((a, b) {
+      final byDuration = a.difference.compareTo(b.difference);
+      if (byDuration != 0) return byDuration;
+      return (a.lyrics.timed.isEmpty ? 1 : 0).compareTo(
+        b.lyrics.timed.isEmpty ? 1 : 0,
+      );
     });
-    final best = matches.firstOrNull ?? const <String, Object?>{};
-    return TrackLyrics(
-      parse(string(best['syncedLyrics'])),
-      string(best['plainLyrics']),
-    );
+    return candidates.firstOrNull?.lyrics ?? const TrackLyrics([], '');
   }
 }

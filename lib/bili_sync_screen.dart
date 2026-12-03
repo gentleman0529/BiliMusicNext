@@ -40,6 +40,7 @@ class _BiliSyncScreenState extends State<BiliSyncScreen> {
     List<BiliFavoriteFolder> folders,
   ) async {
     if (busy || folders.isEmpty) return;
+    final model = widget.model;
     setState(() => busy = true);
     final session = model.api.sessionCookie;
     try {

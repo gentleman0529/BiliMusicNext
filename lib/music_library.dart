@@ -17,24 +17,33 @@ class NamedPlaylist {
 }
 
 class LocalAudio {
-  const LocalAudio(this.track, this.path, this.quality, this.bytes);
+  const LocalAudio(
+    this.track,
+    this.path,
+    this.quality,
+    this.bytes, {
+    this.isDefaultPart = false,
+  });
   factory LocalAudio.fromJson(Map<String, Object?> json) => LocalAudio(
     Track.fromJson(object(json['track'])),
     string(json['path']),
     number(json['quality']),
     number(json['bytes']),
+    isDefaultPart: json['isDefaultPart'] == true,
   );
 
   final Track track;
   final String path;
   final int quality;
   final int bytes;
+  final bool isDefaultPart;
   String? get availablePath => File(path).existsSync() ? path : null;
   Map<String, Object?> toJson() => {
     'track': track,
     'path': path,
     'quality': quality,
     'bytes': bytes,
+    if (isDefaultPart) 'isDefaultPart': true,
   };
 }
 
@@ -175,8 +184,9 @@ class MusicLibrary extends ChangeNotifier {
       lastPlayed: lastPlayed ?? _data.lastPlayed,
     );
     final encoded = _data.encode();
+    final saved = _write(() => preferences.setString(_dataKey, encoded));
     notifyListeners();
-    return _write(() => preferences.setString(_dataKey, encoded));
+    return saved;
   }
 
   bool isFavorite(Track track) => _data.favorites.any(track.matches);
@@ -192,7 +202,8 @@ class MusicLibrary extends ChangeNotifier {
     return update(favorites: [track, ..._data.favorites]);
   }
 
-  Future<void> recordPlay(Track track) => update(
+  Future<void> recordPlay(Track track, {List<Track>? queue}) => update(
+    queue: queue,
     history: [
       track,
       ..._data.history.where((entry) => !track.matches(entry)).take(199),
@@ -252,21 +263,41 @@ class MusicLibrary extends ChangeNotifier {
 
   LocalAudio? localFile(Track track) {
     for (final file in _cached) {
-      if (track.matches(file.track) && file.availablePath != null) return file;
+      final matchesDefault =
+          track.part.isEmpty &&
+          file.isDefaultPart &&
+          file.track.video == track.video;
+      if ((track.key == file.track.key || matchesDefault) &&
+          file.availablePath != null) {
+        return file;
+      }
     }
     return null;
   }
 
   Future<void> storeFile(LocalAudio file) async {
-    final previous = localFile(file.track);
+    final previous = _cached
+        .where((item) => item.track.key == file.track.key)
+        .firstOrNull;
+    final entry = previous?.isDefaultPart == true && !file.isDefaultPart
+        ? LocalAudio(
+            file.track,
+            file.path,
+            file.quality,
+            file.bytes,
+            isDefaultPart: true,
+          )
+        : file;
     _cached = [
-      file,
-      ..._cached.where((item) => !file.track.matches(item.track)),
+      entry,
+      ..._cached.where((item) => item.track.key != file.track.key),
     ];
     final encoded = jsonEncode(_cached);
     notifyListeners();
     await _write(() => preferences.setString(_cacheKey, encoded));
-    if (previous != null && previous.path != file.path) {
+    if (previous != null &&
+        previous.path != file.path &&
+        previous.availablePath != null) {
       await File(previous.path).delete();
     }
   }

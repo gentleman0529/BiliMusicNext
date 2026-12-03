@@ -18,20 +18,26 @@ class ShuffleCycle {
     required Map<String, int> lastPlayed,
     required DateTime now,
   }) {
-    if (tracks.length < 2) return tracks.isEmpty ? -1 : 0;
-    if (current >= 0 && current < tracks.length) {
-      _heard.add(tracks[current].key);
+    if (tracks.isEmpty) return -1;
+    final hasCurrent = current >= 0 && current < tracks.length;
+    final currentKey = hasCurrent ? tracks[current].key : null;
+    if (currentKey != null) _heard.add(currentKey);
+    final byKey = <String, int>{};
+    for (final (index, track) in tracks.indexed) {
+      byKey.putIfAbsent(track.key, () => index);
     }
-    var candidates = [
-      for (final (index, track) in tracks.indexed)
-        if (index != current && !_heard.contains(track.key)) index,
-    ];
+    var candidates = byKey.values
+        .where((i) => !_heard.contains(tracks[i].key))
+        .toList();
     if (candidates.isEmpty) {
       _heard.clear();
-      candidates = [
-        for (var i = 0; i < tracks.length; i++)
-          if (i != current) i,
-      ];
+      candidates = byKey.values
+          .where((i) => tracks[i].key != currentKey)
+          .toList();
+      if (candidates.isEmpty) {
+        _heard.add(tracks[current].key);
+        return current;
+      }
     }
     final weights = candidates.map((index) {
       final key = tracks[index].key;
@@ -39,7 +45,7 @@ class ShuffleCycle {
       final hours = timestamp == null
           ? 168
           : ((now.millisecondsSinceEpoch - timestamp) ~/ 3600000).clamp(0, 168);
-      return (0.35 + 0.65 * hours / 168) / (1 + (counts[key] ?? 0));
+      return (0.35 + 0.65 * hours / 168) / (1 + max(0, counts[key] ?? 0));
     }).toList();
     var roll = _random.nextDouble() * weights.fold<double>(0, (a, b) => a + b);
     for (final (position, weight) in weights.indexed) {

@@ -141,7 +141,7 @@ class PlaybackWidget : AppWidgetProvider() {
             canvas.drawRect(0f, 0f, 480f, 192f, Paint().apply {
                 shader = LinearGradient(
                     0f, 0f, 480f, 192f,
-                    Color.argb(150, 12, 16, 24), Color.argb(214, 12, 16, 24),
+                    Color.argb(150, 16, 16, 16), Color.argb(214, 16, 16, 16),
                     Shader.TileMode.CLAMP
                 )
             })

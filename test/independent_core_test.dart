@@ -1,4 +1,6 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 
 import 'package:flutter/material.dart';
@@ -49,6 +51,7 @@ class _MemoryPreferences implements SharedPreferencesAsync {
 
 class _IdlePlayer implements MusicPlayer {
   _IdlePlayer([this.now]);
+  int toggleCount = 0;
 
   @override
   final changed = ValueNotifier<int>(0);
@@ -79,10 +82,143 @@ class _IdlePlayer implements MusicPlayer {
   @override
   void restoreQueue() {}
   @override
+  Future<void> toggle() async => toggleCount++;
+  @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 void main() {
+  testWidgets('歌单里的迷你播放栏按内容取高，标题与封面居中', (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 792);
+    addTearDown(tester.view.reset);
+    const current = Track(video: 'v', title: '当前播放的歌曲', author: '歌手');
+    final player = _IdlePlayer(current);
+    final model = AppModel(
+      player,
+      MusicLibrary(_MemoryPreferences()),
+      BiliClient(),
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LibraryTracks(model: model, list: LibraryList.favorites),
+      ),
+    );
+    final bar = tester.getRect(find.byType(MiniPlayer));
+    expect(bar.height, inInclusiveRange(48, 80));
+    expect(bar.bottom, 792);
+    final feedback = find.descendant(
+      of: find.byType(MiniPlayer),
+      matching: find.byWidgetPredicate(
+        (widget) =>
+            widget is InkWell && widget.splashFactory == NoSplash.splashFactory,
+      ),
+    );
+    expect(tester.getRect(feedback), bar);
+    await tester.tap(find.byTooltip('播放'));
+    await tester.pumpAndSettle();
+    expect(player.toggleCount, 1);
+    expect(find.byType(NowPlaying), findsNothing);
+    final cover = tester.getRect(find.byType(Cover));
+    final title = tester.getRect(find.text(current.title));
+    expect(title.center.dy, inInclusiveRange(cover.top, cover.bottom));
+    expect(
+      tester.getCenter(find.byTooltip('下一首')).dy,
+      closeTo(cover.center.dy, 1),
+    );
+  });
+
+  testWidgets('慢网搜索只提交一次，清空后忽略迟到的结果，下次可以重新搜索', (tester) async {
+    final response = Completer<http.Response>();
+    var calls = 0;
+    final api = BiliClient(
+      client: MockClient((_) async {
+        calls++;
+        return response.future;
+      }),
+    );
+    final model = AppModel(
+      _IdlePlayer(),
+      MusicLibrary(_MemoryPreferences()),
+      api,
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: TrackSearch(model: model)),
+      ),
+    );
+    Future<void> search() async {
+      await tester.enterText(find.byType(EditableText), track.video);
+      await tester.tap(find.byTooltip('搜索'));
+      await tester.pump();
+    }
+
+    await search();
+    await tester.tap(find.byTooltip('搜索'));
+    await tester.pump();
+    expect(calls, 1);
+    await tester.tap(find.byTooltip('清空输入'));
+    await tester.pump();
+    expect(find.byType(LinearProgressIndicator), findsNothing);
+    response.complete(http.Response('temporarily unavailable', 503));
+    await tester.pumpAndSettle();
+    expect(find.text('重试'), findsNothing);
+    expect(find.text('输入关键词或 B 站投稿编号'), findsOneWidget);
+    await search();
+    await tester.pumpAndSettle();
+    expect(calls, 2);
+    expect(find.text('重试'), findsOneWidget);
+  });
+
+  test('整条投稿只命中已确认的默认分 P 缓存，更新与重启保留关联', () async {
+    final dir = await Directory.systemTemp.createTemp('music-parts-');
+    addTearDown(() => dir.delete(recursive: true));
+    final preferences = _MemoryPreferences();
+    final library = MusicLibrary(preferences);
+    const video = Track(video: 'BV1', title: '合集');
+    const first = Track(video: 'BV1', part: '10', title: '第一首');
+    const second = Track(video: 'BV1', part: '20', title: '第二首');
+    Future<LocalAudio> cache(
+      Track track,
+      String name, {
+      bool firstPart = false,
+    }) async {
+      final file = await File('${dir.path}/$name').create();
+      return LocalAudio(track, file.path, 30280, 0, isDefaultPart: firstPart);
+    }
+
+    await library.storeFile(await cache(second, 'second'));
+    expect(library.localFile(video), isNull);
+    await library.storeFile(await cache(first, 'first', firstPart: true));
+    await library.storeFile(await cache(first, 'replacement'));
+    final reopened = MusicLibrary(preferences);
+    await reopened.initialize();
+    expect(reopened.localFile(video)?.path, reopened.localFile(first)?.path);
+    expect(reopened.localFile(video)?.track.key, first.key);
+    expect(reopened.localFile(second)?.track.key, second.key);
+    expect(await File('${dir.path}/first').exists(), isFalse);
+  });
+
+  test('播放历史与队列一起保存，监听器追加的收藏在重开后仍存在', () async {
+    final preferences = _MemoryPreferences();
+    final library = MusicLibrary(preferences);
+    late Future<void> favoriteWrite;
+    void favoriteOnPlay() {
+      library.removeListener(favoriteOnPlay);
+      favoriteWrite = library.toggleFavorite(track);
+    }
+
+    library.addListener(favoriteOnPlay);
+    await library.recordPlay(track, queue: [track]);
+    await favoriteWrite;
+    final reopened = MusicLibrary(preferences);
+    await reopened.initialize();
+    expect(reopened.isFavorite(track), isTrue);
+    expect(reopened.data.history.single.key, track.key);
+    expect(reopened.data.queue.single.key, track.key);
+    expect(reopened.data.playCounts[track.key], 1);
+  });
+
   test('旧版导入保留收藏顺序及分 P，导出不携带账号凭据', () {
     final first = {
       'id': track.video,
@@ -136,10 +272,122 @@ void main() {
     expect(next(last), isNot(last));
   });
 
+  test('重复队列项不会使随机轮次跨轮连播同一分 P', () {
+    const a = Track(video: 'v', part: '1', title: '第一段');
+    const b = Track(video: 'v', part: '2', title: '第二段');
+    const c = Track(video: 'w', title: '另一首');
+    final cycle = ShuffleCycle(random: Random(42));
+    final tracks = [a, a, b, c, c];
+    int pick(List<Track> list, int current) => cycle.choose(
+      list,
+      current: current,
+      counts: {a.key: -1},
+      lastPlayed: {},
+      now: DateTime(2026),
+    );
+    var previous = -1;
+    for (var round = 0; round < 20; round++) {
+      final heard = <String>{};
+      for (var i = 0; i < 3; i++) {
+        final index = pick(tracks, previous);
+        if (previous >= 0) {
+          expect(tracks[index].key, isNot(tracks[previous].key));
+        }
+        heard.add(tracks[index].key);
+        previous = index;
+      }
+      expect(heard, {a.key, b.key, c.key});
+    }
+    expect(pick([], -1), -1);
+    expect(pick([a, a], 1), 1);
+    expect(pick([a, b], 0), 1);
+  });
+
   test('歌词支持多重时间标签、偏移和毫秒', () {
     final rows = TrackLyrics.parse('[offset:-200]\n[00:03.30][00:09.8]合唱');
     expect(rows.map((item) => item.start.inMilliseconds), [3100, 9600]);
     expect(rows.map((item) => item.text), ['合唱', '合唱']);
+  });
+
+  test('按分 P 获取人工字幕，并保留字幕时间轴', () async {
+    final client = MockClient((request) async {
+      if (request.url.host == 'api.bilibili.com') {
+        expect(request.url.queryParameters['cid'], track.part);
+        return http.Response(
+          '{"code":0,"data":{"subtitle":{"subtitles":['
+          '{"lan":"ai-zh","subtitle_url":"//aisubtitle.hdslb.com/ai"},'
+          '{"lan":"zh-CN","subtitle_url":"//subtitle.hdslb.com/manual"}]}}}',
+          200,
+        );
+      }
+      expect(request.url.path, '/manual');
+      expect(request.headers.containsKey('Cookie'), isFalse);
+      return http.Response.bytes(
+        utf8.encode(
+          '{"body":[{"from":3.5,"content":"第二句"},{"from":1.25,"content":"第一句"}]}',
+        ),
+        200,
+      );
+    });
+    final result = await TrackLyrics.fetch(
+      track,
+      BiliClient(client: client),
+      client: client,
+    );
+    expect(result.source, 'B 站投稿字幕');
+    expect(result.timed.map((line) => line.start.inMilliseconds), [1250, 3500]);
+    expect(result.timed.first.text, '第一句');
+  });
+
+  test('官方 EP 标题可以按歌名查找，同名而时长不合的版本会被排除', () async {
+    const song = Track(
+      video: 'v',
+      part: '1',
+      title: '《游戏》角色 EP | 曲名',
+      author: '官方账号',
+      seconds: 200,
+    );
+    var ambiguous = false;
+    final client = MockClient((request) async {
+      if (request.url.host == 'api.bilibili.com') {
+        return http.Response('{"code":0,"data":{}}', 200);
+      }
+      expect(request.url.queryParameters, {'track_name': '曲名'});
+      return http.Response.bytes(
+        utf8.encode(
+          jsonEncode([
+            {
+              'trackName': '曲名',
+              'artistName': '另一歌手',
+              'duration': 235,
+              'plainLyrics': '错误版本',
+            },
+            {
+              'trackName': '曲名',
+              'artistName': '原唱',
+              'duration': 201,
+              'syncedLyrics': '[00:01.12]正确版本',
+            },
+            if (ambiguous)
+              {
+                'trackName': '曲名',
+                'artistName': '翻唱',
+                'duration': 202,
+                'plainLyrics': '同名翻唱',
+              },
+          ]),
+        ),
+        200,
+      );
+    });
+    final bili = BiliClient(client: client);
+    final result = await TrackLyrics.fetch(song, bili, client: client);
+    expect(result.source, 'LRCLIB');
+    expect(result.timed.single.text, '正确版本');
+    ambiguous = true;
+    final unclear = await TrackLyrics.fetch(song, bili, client: client);
+    expect(unclear.timed, isEmpty);
+    expect(unclear.plain, isEmpty);
   });
 
   test('B 站 API 保留分 P 并按设置选音质', () async {

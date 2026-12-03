@@ -404,7 +404,7 @@ class _NowPlayingState extends State<NowPlaying> {
                               label: const Text('歌词'),
                               onPressed: track == null
                                   ? null
-                                  : () => _showLyrics(context, player, track),
+                                  : () => _showLyrics(context, model, track),
                             ),
                           ],
                         ),
@@ -602,6 +602,7 @@ class _Comments extends StatefulWidget {
 
 class _CommentsState extends State<_Comments> {
   final rows = <String, BiliComment>{};
+  final loadedOffsets = <String>{};
   String offset = '';
   String? error;
   bool loading = false;
@@ -625,7 +626,8 @@ class _CommentsState extends State<_Comments> {
         for (final item in batch.rows) {
           if (item.id.isNotEmpty && item.body.isNotEmpty) rows[item.id] = item;
         }
-        offset = batch.next == offset ? '' : batch.next;
+        loadedOffsets.add(offset);
+        offset = loadedOffsets.contains(batch.next) ? '' : batch.next;
       });
     } catch (failure) {
       if (mounted) setState(() => error = failure.toString());
@@ -737,42 +739,53 @@ class _CommentsState extends State<_Comments> {
   }
 }
 
-Future<void> _showLyrics(
-  BuildContext context,
-  MusicPlayer player,
-  Track track,
-) => showModalBottomSheet<void>(
-  context: context,
-  isScrollControlled: true,
-  useSafeArea: true,
-  showDragHandle: true,
-  builder: (sheet) => SizedBox(
-    height: MediaQuery.sizeOf(sheet).height * .7,
-    child: Column(
-      children: [
-        ListTile(title: const Text('歌词'), subtitle: Text(track.title)),
-        Expanded(
-          child: _AsyncList<TrackLyrics>(
-            fetch: () => TrackLyrics.fetch(track),
-            buildRows: (lyrics) {
-              if (lyrics.timed.isEmpty) {
-                return Padding(
-                  padding: const EdgeInsets.all(20),
-                  child: SingleChildScrollView(
-                    child: Text(
-                      lyrics.plain.isEmpty ? '暂无匹配的歌词' : lyrics.plain,
-                    ),
-                  ),
-                );
-              }
-              return _TimedLyrics(player, lyrics.timed);
-            },
-          ),
+Future<void> _showLyrics(BuildContext context, AppModel model, Track track) =>
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (sheet) => SizedBox(
+        height: MediaQuery.sizeOf(sheet).height * .7,
+        child: Column(
+          children: [
+            ListTile(title: const Text('歌词'), subtitle: Text(track.title)),
+            Expanded(
+              child: _AsyncList<TrackLyrics>(
+                fetch: () => TrackLyrics.fetch(track, model.api),
+                buildRows: (lyrics) {
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (lyrics.source.isNotEmpty)
+                        Padding(
+                          padding: const EdgeInsets.symmetric(horizontal: 20),
+                          child: Text(
+                            lyrics.source,
+                            style: Theme.of(sheet).textTheme.labelSmall,
+                          ),
+                        ),
+                      Expanded(
+                        child: lyrics.timed.isNotEmpty
+                            ? _TimedLyrics(model.player, lyrics.timed)
+                            : SingleChildScrollView(
+                                padding: const EdgeInsets.all(20),
+                                child: Text(
+                                  lyrics.plain.isEmpty
+                                      ? '暂无匹配的歌词'
+                                      : lyrics.plain,
+                                ),
+                              ),
+                      ),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ],
         ),
-      ],
-    ),
-  ),
-);
+      ),
+    );
 
 class _TimedLyrics extends StatefulWidget {
   const _TimedLyrics(this.player, this.lines);

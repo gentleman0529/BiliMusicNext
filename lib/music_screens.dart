@@ -785,14 +785,30 @@ class _TrackSearchState extends State<TrackSearch> {
   bool searched = false;
   String? error;
   int request = 0;
+  String? pendingQuery;
+
+  void _clearSearch() {
+    text.clear();
+    setState(() {
+      request++;
+      pendingQuery = null;
+      loading = false;
+      searched = false;
+      error = null;
+      results = [];
+    });
+  }
 
   Future<void> _search(String input) async {
     final query = input.trim();
-    if (query.isEmpty) return;
+    if (query.isEmpty || query == pendingQuery) return;
     FocusManager.instance.primaryFocus?.unfocus();
     final run = ++request;
     setState(() {
       loading = true;
+      pendingQuery = query;
+      results = [];
+      searched = false;
       error = null;
     });
     try {
@@ -800,6 +816,7 @@ class _TrackSearchState extends State<TrackSearch> {
       if (!mounted || request != run) return;
       setState(() {
         results = tracks;
+        pendingQuery = null;
         loading = false;
         searched = true;
       });
@@ -807,6 +824,7 @@ class _TrackSearchState extends State<TrackSearch> {
       if (!mounted || request != run) return;
       setState(() {
         error = failure.toString();
+        pendingQuery = null;
         loading = false;
       });
     }
@@ -826,6 +844,9 @@ class _TrackSearchState extends State<TrackSearch> {
         child: SearchBar(
           hintText: '搜索歌曲、UP 主、BV / AV 号',
           controller: text,
+          onChanged: (value) {
+            if (value.isEmpty) _clearSearch();
+          },
           onSubmitted: _search,
           leading: IconButton(
             tooltip: '搜索',
@@ -835,7 +856,7 @@ class _TrackSearchState extends State<TrackSearch> {
           trailing: [
             IconButton(
               tooltip: '清空输入',
-              onPressed: text.clear,
+              onPressed: _clearSearch,
               icon: const Icon(Icons.clear_rounded),
             ),
           ],
@@ -859,6 +880,8 @@ class _TrackSearchState extends State<TrackSearch> {
                   ),
                 ),
               )
+            : loading
+            ? const SizedBox.shrink()
             : results.isEmpty
             ? Center(child: Text(searched ? '没有找到歌曲' : '输入关键词或 B 站投稿编号'))
             : ListView.builder(
@@ -1049,15 +1072,20 @@ class MiniPlayer extends StatelessWidget {
       final player = model.player;
       final track = player.now;
       if (track == null) return const SizedBox.shrink();
+      final theme = Theme.of(context);
       return Material(
-        color: Theme.of(context).colorScheme.secondaryContainer,
+        color: theme.colorScheme.secondaryContainer,
         borderRadius: BorderRadius.circular(24),
         clipBehavior: Clip.antiAlias,
-        child: Row(
-          children: [
-            Expanded(
-              child: InkWell(
-                onTap: () => openTrack(context, model, track),
+        child: InkWell(
+          onTap: () => openTrack(context, model, track),
+          highlightColor: theme.colorScheme.onSecondaryContainer.withValues(
+            alpha: 0.10,
+          ),
+          splashFactory: NoSplash.splashFactory,
+          child: Row(
+            children: [
+              Expanded(
                 child: Padding(
                   padding: const EdgeInsets.fromLTRB(8, 8, 0, 8),
                   child: Row(
@@ -1066,6 +1094,7 @@ class MiniPlayer extends StatelessWidget {
                       const SizedBox(width: 10),
                       Expanded(
                         child: Column(
+                          mainAxisSize: MainAxisSize.min,
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
@@ -1088,26 +1117,28 @@ class MiniPlayer extends StatelessWidget {
                   ),
                 ),
               ),
-            ),
-            IconButton(
-              tooltip: '上一首',
-              onPressed: player.skipToPrevious,
-              icon: const Icon(Icons.skip_previous_rounded),
-            ),
-            IconButton(
-              tooltip: player.playing ? '暂停' : '播放',
-              onPressed: player.toggle,
-              icon: Icon(
-                player.playing ? Icons.pause_rounded : Icons.play_arrow_rounded,
+              IconButton(
+                tooltip: '上一首',
+                onPressed: player.skipToPrevious,
+                icon: const Icon(Icons.skip_previous_rounded),
               ),
-            ),
-            IconButton(
-              tooltip: '下一首',
-              onPressed: player.skipToNext,
-              icon: const Icon(Icons.skip_next_rounded),
-            ),
-            const SizedBox(width: 4),
-          ],
+              IconButton(
+                tooltip: player.playing ? '暂停' : '播放',
+                onPressed: player.toggle,
+                icon: Icon(
+                  player.playing
+                      ? Icons.pause_rounded
+                      : Icons.play_arrow_rounded,
+                ),
+              ),
+              IconButton(
+                tooltip: '下一首',
+                onPressed: player.skipToNext,
+                icon: const Icon(Icons.skip_next_rounded),
+              ),
+              const SizedBox(width: 4),
+            ],
+          ),
         ),
       );
     },

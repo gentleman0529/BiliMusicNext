@@ -263,6 +263,39 @@ class BiliClient {
     );
   }
 
+  Future<List<Map<String, Object?>>> subtitles(Track track) async {
+    final resolved = await resolve(track);
+    final data = await _get(
+      '/x/player/v2',
+      query: {'bvid': resolved.video, 'cid': resolved.part},
+    );
+    final entries = array(object(data['subtitle'])['subtitles']).map(object);
+    for (final entry in entries) {
+      if (number(entry['ai_type']) != 0 ||
+          string(entry['lan']).startsWith('ai-')) {
+        continue;
+      }
+      final uri = Uri.tryParse(webUrl(string(entry['subtitle_url'])));
+      if (uri == null ||
+          uri.scheme != 'https' ||
+          !(uri.host.endsWith('.hdslb.com') ||
+              uri.host == 'subtitle.bilibili.com')) {
+        continue;
+      }
+      final response = await _client
+          .get(uri, headers: audioHeaders)
+          .timeout(const Duration(seconds: 8));
+      if (response.statusCode != 200) {
+        throw const BiliException('投稿字幕暂时无法读取');
+      }
+      final body = array(
+        object(jsonDecode(utf8.decode(response.bodyBytes)))['body'],
+      );
+      if (body.isNotEmpty) return body.map(object).toList();
+    }
+    return const [];
+  }
+
   Future<(Uri, int)> audio(Track track, {required int quality}) async {
     final args = {'bvid': track.video, 'cid': track.part, 'qn': '64'};
     final result = await _get(
