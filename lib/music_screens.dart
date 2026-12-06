@@ -26,6 +26,8 @@ enum MusicPalette {
   final Color seed;
 }
 
+typedef BiliProfile = ({String name, String avatar});
+
 class AppModel extends ChangeNotifier {
   AppModel(this.player, this.library, this.api);
   final MusicPlayer player;
@@ -33,6 +35,9 @@ class AppModel extends ChangeNotifier {
   final BiliClient api;
   MusicPalette _palette = MusicPalette.coral;
   ThemeMode _themeMode = ThemeMode.dark;
+  BiliProfile? _biliProfile;
+  Future<BiliProfile?>? _profileRequest;
+  BiliProfile? get biliProfile => _biliProfile;
   MusicPalette get palette => _palette;
   ThemeMode get themeMode => _themeMode;
   SharedPreferencesAsync get preferences => library.preferences;
@@ -47,6 +52,38 @@ class AppModel extends ChangeNotifier {
     _themeMode = await preferences.getBool('theme_dark') == false
         ? ThemeMode.light
         : ThemeMode.dark;
+    if (api.sessionCookie.isNotEmpty) {
+      unawaited(
+        refreshBiliProfile().then<void>((_) {}, onError: (Object _) {}),
+      );
+    }
+  }
+
+  Future<BiliProfile?> refreshBiliProfile() {
+    final cookie = api.sessionCookie;
+    if (cookie.isEmpty) return Future.value(null);
+    if (_profileRequest case final pending?) return pending;
+    late final Future<BiliProfile?> request;
+    request = api
+        .account()
+        .then((info) {
+          if (_profileRequest != request || api.sessionCookie != cookie) {
+            return null;
+          }
+          final BiliProfile? profile = info['isLogin'] == true
+              ? (
+                  name: string(info['uname']),
+                  avatar: webUrl(string(info['face'])),
+                )
+              : null;
+          _biliProfile = profile;
+          notifyListeners();
+          return profile;
+        })
+        .whenComplete(() {
+          if (_profileRequest == request) _profileRequest = null;
+        });
+    return _profileRequest = request;
   }
 
   Future<void> changePalette(MusicPalette value) async {
@@ -70,7 +107,11 @@ class AppModel extends ChangeNotifier {
     } else {
       await preferences.setString('bili_session', cookie);
     }
-    api.sessionCookie = cookie;
+    if (api.sessionCookie != cookie) {
+      api.sessionCookie = cookie;
+      _profileRequest = null;
+      _biliProfile = null;
+    }
     notifyListeners();
   }
 }
@@ -427,6 +468,8 @@ class _LibraryTracksState extends State<LibraryTracks> {
         final playlist = data.playlists
             .where((entry) => entry.id == widget.id)
             .firstOrNull;
+        final favorites = widget.list == LibraryList.favorites;
+        final canTransfer = favorites || playlist != null;
         final (title, tracks) = switch (widget.list) {
           LibraryList.favorites => ('我喜欢的音乐', data.favorites),
           LibraryList.history => (_recentlyPlayed, data.history),
@@ -455,6 +498,13 @@ class _LibraryTracksState extends State<LibraryTracks> {
             actions: selection
                 ? [
                     IconButton(
+                      tooltip: '同音源设置',
+                      onPressed: selected.length == 1 || selected.length == 2
+                          ? () => _editSources(tracks)
+                          : null,
+                      icon: const Icon(Icons.link_rounded),
+                    ),
+                    IconButton(
                       tooltip: '全选',
                       onPressed: () => setState(() {
                         if (selected.length == tracks.length) {
@@ -478,6 +528,7 @@ class _LibraryTracksState extends State<LibraryTracks> {
                                   )
                                   .toList(),
                               ignoreId: playlist?.id,
+                              fromFavorites: favorites,
                             ),
                       icon: const Icon(Icons.playlist_add_rounded),
                     ),
@@ -511,21 +562,55 @@ class _LibraryTracksState extends State<LibraryTracks> {
                             },
                       icon: const Icon(Icons.download_rounded),
                     ),
-                    if (playlist != null ||
-                        widget.list == LibraryList.favorites)
-                      IconButton(
-                        tooltip: '移除所选',
-                        onPressed: selected.isEmpty
-                            ? null
-                            : () => _removeSelected(context, playlist),
-                        icon: const Icon(Icons.remove_circle_outline_rounded),
-                      ),
-                  ]
-                : [
-                    if (playlist != null)
+                    if (canTransfer)
                       PopupMenuButton<String>(
                         tooltip: '歌单选项',
                         onSelected: (action) async {
+                          if (action == 'remove') {
+                            await _removeSelected(context, playlist);
+                            return;
+                          }
+                          final moved = await addTracksToPlaylist(
+                            context,
+                            model,
+                            tracks
+                                .where((track) => selected.contains(track.key))
+                                .toList(),
+                            ignoreId: playlist?.id,
+                            fromFavorites: favorites,
+                            move: true,
+                          );
+                          if (moved && mounted) {
+                            setState(() {
+                              selected.clear();
+                              selection = false;
+                            });
+                          }
+                        },
+                        itemBuilder: (_) => [
+                          PopupMenuItem(
+                            value: 'transfer',
+                            enabled: selected.isNotEmpty,
+                            child: const Text('批量转移'),
+                          ),
+                          PopupMenuItem(
+                            value: 'remove',
+                            enabled: selected.isNotEmpty,
+                            child: const Text('移除所选'),
+                          ),
+                        ],
+                      ),
+                  ]
+                : [
+                    if (canTransfer)
+                      PopupMenuButton<String>(
+                        tooltip: '歌单选项',
+                        onSelected: (action) async {
+                          if (action == 'transfer') {
+                            setState(() => selection = true);
+                            return;
+                          }
+                          if (playlist == null) return;
                           if (action == 'edit') {
                             final name = await textPrompt(
                               context,
@@ -574,10 +659,17 @@ class _LibraryTracksState extends State<LibraryTracks> {
                             }
                           }
                         },
-                        itemBuilder: (_) => const [
-                          PopupMenuItem(value: 'edit', child: Text('重命名')),
-                          PopupMenuItem(value: 'order', child: Text('调整顺序')),
-                          PopupMenuItem(value: 'delete', child: Text('删除歌单')),
+                        itemBuilder: (_) => [
+                          PopupMenuItem(
+                            value: 'transfer',
+                            enabled: tracks.isNotEmpty,
+                            child: const Text('批量转移'),
+                          ),
+                          if (playlist != null) ...const [
+                            PopupMenuItem(value: 'edit', child: Text('重命名')),
+                            PopupMenuItem(value: 'order', child: Text('调整顺序')),
+                            PopupMenuItem(value: 'delete', child: Text('删除歌单')),
+                          ],
                         ],
                       ),
                   ],
@@ -670,6 +762,70 @@ class _LibraryTracksState extends State<LibraryTracks> {
         );
       },
     );
+  }
+
+  Future<void> _editSources(List<Track> tracks) async {
+    final library = model.library;
+    final chosen = tracks
+        .where((track) => selected.contains(track.key))
+        .toList();
+    final links = library.data.alternateSources;
+    if (chosen.length == 1) {
+      final track = chosen.single;
+      if (!links.containsKey(track.key) && !links.containsValue(track.key)) {
+        message(context, '请选择两首歌曲来关联同一音源');
+        return;
+      }
+      final confirm = await showDialog<bool>(
+        context: context,
+        builder: (dialog) => AlertDialog(
+          title: const Text('解除同音源关联？'),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialog),
+              child: const Text('取消'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialog, true),
+              child: const Text('解除'),
+            ),
+          ],
+        ),
+      );
+      if (confirm == true && mounted) await library.unlinkSource(track);
+      return;
+    }
+    if (chosen.length != 2 || chosen.first.key == chosen.last.key) return;
+    final preferred = await showDialog<Track>(
+      context: context,
+      builder: (dialog) => SimpleDialog(
+        title: const Text('设为同一音源，选择常用版本'),
+        children: [
+          const Padding(
+            padding: EdgeInsets.fromLTRB(24, 0, 24, 8),
+            child: Text('两条歌曲均保留，随机播放时算一首。设定会替换所选歌曲已有的同音源关联。'),
+          ),
+          for (final track in chosen)
+            SimpleDialogOption(
+              onPressed: () => Navigator.pop(dialog, track),
+              child: ListTile(
+                title: Text(track.title),
+                subtitle: Text(track.author),
+              ),
+            ),
+          SimpleDialogOption(
+            onPressed: () => Navigator.pop(dialog),
+            child: const Text('暂不关联'),
+          ),
+        ],
+      ),
+    );
+    if (preferred == null || !mounted) return;
+    await library.linkSources(
+      preferred,
+      chosen.first == preferred ? chosen.last : chosen.first,
+    );
+    if (mounted) message(context, '已关联为同一音源');
   }
 
   Future<void> _removeSelected(

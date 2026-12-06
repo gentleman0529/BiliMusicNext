@@ -171,6 +171,7 @@ class MusicPlayer extends BaseAudioHandler {
     current: current,
     counts: library.data.playCounts,
     lastPlayed: library.data.lastPlayed,
+    sourceKey: library.sourceKey,
     now: DateTime.now(),
   );
 

@@ -67,13 +67,13 @@ class PlaybackWidget : AppWidgetProvider() {
     }
 
     companion object {
+        private data class Artwork(val url: String, val vinyl: Bitmap, val tint: Int)
+
         private const val PREFS = "player_widget"
         private const val CYCLE = "app.gentleman.bili_music_next.CYCLE_MODE"
         private val artworkWorker = Executors.newSingleThreadExecutor()
-        @Volatile private var imageUrl = ""
         @Volatile private var pendingArt = ""
-        @Volatile private var image: Bitmap? = null
-        @Volatile private var texture: Bitmap? = null
+        @Volatile private var artwork: Artwork? = null
 
         fun save(context: Context, title: String, author: String, url: String, playing: Boolean, mode: String) {
             val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
@@ -89,7 +89,7 @@ class PlaybackWidget : AppWidgetProvider() {
             val url = prefs.getString("url", "").orEmpty()
             val manager = AppWidgetManager.getInstance(context)
             val widget = ComponentName(context, PlaybackWidget::class.java)
-            if (url.isEmpty() || url == imageUrl || url == pendingArt ||
+            if (url.isEmpty() || url == artwork?.url || url == pendingArt ||
                 manager.getAppWidgetIds(widget).isEmpty()) return
             pendingArt = url
             val app = context.applicationContext
@@ -98,10 +98,7 @@ class PlaybackWidget : AppWidgetProvider() {
                     if (prefs.getString("url", "") != url) return@execute
                     val cover = readCover(url) ?: return@execute
                     if (prefs.getString("url", "") != url) return@execute
-                    val tint = blurredCover(cover)
-                    image = vinylCover(cover)
-                    texture = tint
-                    imageUrl = url
+                    artwork = Artwork(url, vinylCover(cover), coverTint(cover))
                     render(app)
                 } finally {
                     if (pendingArt == url) pendingArt = ""
@@ -122,9 +119,7 @@ class PlaybackWidget : AppWidgetProvider() {
                 if (connection.responseCode != 200) return null
                 val options = BitmapFactory.Options().apply { inSampleSize = 4 }
                 connection.inputStream.use { stream ->
-                    BitmapFactory.decodeStream(stream, null, options)?.let {
-                        Bitmap.createScaledBitmap(it, 184, 184, true)
-                    }
+                    BitmapFactory.decodeStream(stream, null, options)
                 }
             } catch (_: Exception) {
                 null
@@ -133,19 +128,18 @@ class PlaybackWidget : AppWidgetProvider() {
             }
         }
 
-        private fun blurredCover(cover: Bitmap): Bitmap {
-            val tiny = Bitmap.createScaledBitmap(cover, 7, 7, true)
-            val soft = Bitmap.createScaledBitmap(tiny, 480, 192, true)
-                .copy(Bitmap.Config.ARGB_8888, true)
-            val canvas = Canvas(soft)
-            canvas.drawRect(0f, 0f, 480f, 192f, Paint().apply {
-                shader = LinearGradient(
-                    0f, 0f, 480f, 192f,
-                    Color.argb(150, 16, 16, 16), Color.argb(214, 16, 16, 16),
-                    Shader.TileMode.CLAMP
-                )
-            })
-            return soft
+        private fun coverTint(cover: Bitmap): Int {
+            val size = 12
+            val sample = Bitmap.createScaledBitmap(cover, size, size, true)
+            val pixels = IntArray(size * size)
+            sample.getPixels(pixels, 0, size, 0, 0, size, size)
+            if (sample !== cover) sample.recycle()
+            return Color.argb(
+                46,
+                pixels.sumOf { Color.red(it) } / pixels.size,
+                pixels.sumOf { Color.green(it) } / pixels.size,
+                pixels.sumOf { Color.blue(it) } / pixels.size
+            )
         }
 
         private fun vinylCover(cover: Bitmap): Bitmap {
@@ -162,18 +156,22 @@ class PlaybackWidget : AppWidgetProvider() {
             paint.style = Paint.Style.STROKE
             paint.strokeWidth = 1.9f
             paint.color = Color.argb(92, 255, 245, 237)
-            for (radius in listOf(86f, 76f, 66f, 56f)) {
+            for (radius in listOf(86f, 76f, 66f, 59f)) {
                 canvas.drawCircle(92f, 92f, radius, paint)
             }
             paint.style = Paint.Style.FILL
+            paint.alpha = 255
             paint.isFilterBitmap = true
+            val labelRadius = 55f
+            val labelSize = 2 * labelRadius
+            val scale = labelSize / minOf(cover.width, cover.height)
             paint.shader = BitmapShader(cover, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
                 setLocalMatrix(Matrix().apply {
-                    setScale(68f / cover.width, 68f / cover.height)
-                    postTranslate(58f, 58f)
+                    setScale(scale, scale)
+                    postTranslate(92f - cover.width * scale / 2, 92f - cover.height * scale / 2)
                 })
             }
-            canvas.drawCircle(92f, 92f, 34f, paint)
+            canvas.drawCircle(92f, 92f, labelRadius, paint)
             paint.shader = null
             paint.color = Color.rgb(28, 24, 33)
             canvas.drawCircle(92f, 92f, 5f, paint)
@@ -200,12 +198,12 @@ class PlaybackWidget : AppWidgetProvider() {
                 else -> R.drawable.ic_widget_repeat
             })
             views.setContentDescription(R.id.widget_mode, mode)
-            if (selectedUrl.isNotEmpty() && selectedUrl == imageUrl && image != null) {
-                views.setImageViewBitmap(R.id.widget_cover, image)
-                views.setImageViewBitmap(R.id.widget_texture, texture)
+            val currentArtwork = artwork?.takeIf { it.url == selectedUrl }
+            views.setInt(R.id.widget_tint, "setBackgroundColor", currentArtwork?.tint ?: Color.TRANSPARENT)
+            if (currentArtwork != null) {
+                views.setImageViewBitmap(R.id.widget_cover, currentArtwork.vinyl)
             } else {
                 views.setImageViewResource(R.id.widget_cover, R.drawable.ic_widget_vinyl)
-                views.setImageViewResource(R.id.widget_texture, android.R.color.transparent)
             }
             val open = Intent(context, MainActivity::class.java)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)

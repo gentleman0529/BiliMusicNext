@@ -88,6 +88,184 @@ class _IdlePlayer implements MusicPlayer {
 }
 
 void main() {
+  testWidgets('歌单多选可批量转移到我喜欢的音乐并保存两边的变化', (tester) async {
+    const second = Track(video: 'second', title: '第二首要转移');
+    const stays = Track(video: 'stays', title: '保留在原歌单');
+    final preferences = _MemoryPreferences();
+    final library = MusicLibrary(preferences);
+    await library.toggleFavorite(track);
+    await library.addPlaylist('音乐', tracks: [track, stays, second]);
+    final id = library.data.playlists.single.id;
+    final api = BiliClient(
+      client: MockClient((_) async => http.Response('', 404)),
+    );
+    final model = AppModel(_IdlePlayer(), library, api);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LibraryTracks(model: model, list: LibraryList.named, id: id),
+      ),
+    );
+    expect(find.text('批量转移'), findsNothing);
+    await tester.tap(find.byTooltip('歌单选项'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('批量转移'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(track.title));
+    await tester.tap(find.text(second.title));
+    await tester.pumpAndSettle();
+    expect(find.text('批量转移'), findsNothing);
+    await tester.tap(find.byTooltip('歌单选项'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('批量转移'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('我喜欢的音乐'));
+    await tester.pumpAndSettle();
+    final reopened = MusicLibrary(preferences);
+    await reopened.initialize();
+    expect(reopened.data.favorites.map((item) => item.key), [
+      second.key,
+      track.key,
+    ]);
+    expect(reopened.data.playlists.single.tracks.map((item) => item.key), [
+      stays.key,
+    ]);
+
+    expect(await reopened.fileTracks([second], targetId: id, move: true), 1);
+    expect(reopened.data.favorites.map((item) => item.key), [track.key]);
+    expect(reopened.data.playlists.single.tracks.map((item) => item.key), [
+      second.key,
+      stays.key,
+    ]);
+  });
+  testWidgets('加入音乐歌单时新歌排在最前，已有条目保留原顺序', (tester) async {
+    const older = Track(video: 'older', title: '旧歌曲一');
+    const oldest = Track(video: 'oldest', title: '旧歌曲二');
+    const another = Track(video: 'another', title: '新歌曲二');
+    final library = MusicLibrary(_MemoryPreferences());
+    await library.addPlaylist('音乐', tracks: [older, oldest]);
+    final api = BiliClient(
+      client: MockClient((_) async => http.Response('', 404)),
+    );
+    final model = AppModel(_IdlePlayer(), library, api);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => addTracksToPlaylist(context, model, [
+                track,
+                older,
+                another,
+                track,
+              ]),
+              child: const Text('加入歌单'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('加入歌单'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('音乐'));
+    await tester.pumpAndSettle();
+    expect(library.data.playlists.single.tracks, [
+      track,
+      another,
+      older,
+      oldest,
+    ]);
+  });
+  testWidgets('播放页点红心后新收藏排在第一，重开曲库仍保持顺序', (tester) async {
+    const older = Track(video: 'old', title: '较早收藏');
+    final preferences = _MemoryPreferences();
+    final library = MusicLibrary(preferences);
+    await library.toggleFavorite(older);
+    final api = BiliClient(
+      client: MockClient((_) async => http.Response('', 404)),
+    );
+    final model = AppModel(_IdlePlayer(track), library, api);
+    await tester.pumpWidget(MusicApp(model: model));
+    await tester.tap(find.text(track.title).last);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('收藏'));
+    await tester.pumpAndSettle();
+    expect(library.data.favorites.map((item) => item.key), [
+      track.key,
+      older.key,
+    ]);
+
+    final reopened = MusicLibrary(preferences);
+    await reopened.initialize();
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LibraryTracks(
+          model: AppModel(_IdlePlayer(), reopened, api),
+          list: LibraryList.favorites,
+        ),
+      ),
+    );
+    expect(
+      tester.getTopLeft(find.text(track.title)).dy,
+      lessThan(tester.getTopLeft(find.text(older.title)).dy),
+    );
+  });
+  testWidgets('已登录账号在设置和账号页显示昵称与头像', (tester) async {
+    final api = BiliClient(
+      client: MockClient((request) async {
+        expect(request.url.path, '/x/web-interface/nav');
+        return http.Response.bytes(
+          utf8.encode(
+            '{"code":0,"data":{"isLogin":true,"uname":"听歌用户","face":"//i0.hdslb.com/avatar.png"}}',
+          ),
+          200,
+        );
+      }),
+    )..sessionCookie = 'test-session';
+    final model = AppModel(
+      _IdlePlayer(),
+      MusicLibrary(_MemoryPreferences()),
+      api,
+    );
+    await model.restore();
+    expect((await model.refreshBiliProfile())?.name, '听歌用户');
+    await tester.pumpWidget(MusicApp(model: model));
+    await tester.tap(find.text('设置'));
+    await tester.pumpAndSettle();
+    expect(find.text('听歌用户'), findsOneWidget);
+    final avatar = find.byWidgetPredicate(
+      (widget) =>
+          widget is Image &&
+          widget.image is NetworkImage &&
+          (widget.image as NetworkImage).url ==
+              'https://i0.hdslb.com/avatar.png',
+    );
+    expect(avatar, findsOneWidget);
+    await tester.tap(find.text('听歌用户'));
+    await model.refreshBiliProfile();
+    await tester.pumpAndSettle();
+    expect(find.text('听歌用户'), findsOneWidget);
+    expect(avatar, findsOneWidget);
+  });
+
+  test('同音源关联可恢复、随机播放优先常用版本，解除后可独立播放', () async {
+    const alternate = Track(video: 'alternate', title: '同一录音');
+    final preferences = _MemoryPreferences();
+    final library = MusicLibrary(preferences);
+    await library.linkSources(track, alternate);
+    final restored = MusicLibrary(preferences);
+    await restored.initialize();
+    int choose(List<Track> tracks) => ShuffleCycle(random: Random(1)).choose(
+      tracks,
+      counts: {},
+      lastPlayed: {},
+      now: DateTime(2026),
+      sourceKey: restored.sourceKey,
+    );
+    expect(choose([alternate, track]), 1);
+    expect(choose([alternate]), 0);
+    await restored.unlinkSource(track);
+    expect(restored.sourceKey(alternate), alternate.key);
+  });
   testWidgets('歌单里的迷你播放栏按内容取高，标题与封面居中', (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(360, 792);

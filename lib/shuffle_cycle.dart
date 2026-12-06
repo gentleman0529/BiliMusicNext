@@ -17,25 +17,28 @@ class ShuffleCycle {
     required Map<String, int> counts,
     required Map<String, int> lastPlayed,
     required DateTime now,
+    String Function(Track)? sourceKey,
   }) {
+    String identity(Track track) => sourceKey?.call(track) ?? track.key;
     if (tracks.isEmpty) return -1;
     final hasCurrent = current >= 0 && current < tracks.length;
-    final currentKey = hasCurrent ? tracks[current].key : null;
+    final currentKey = hasCurrent ? identity(tracks[current]) : null;
     if (currentKey != null) _heard.add(currentKey);
     final byKey = <String, int>{};
     for (final (index, track) in tracks.indexed) {
-      byKey.putIfAbsent(track.key, () => index);
+      final key = identity(track);
+      if (track.key == key || !byKey.containsKey(key)) byKey[key] = index;
     }
     var candidates = byKey.values
-        .where((i) => !_heard.contains(tracks[i].key))
+        .where((i) => !_heard.contains(identity(tracks[i])))
         .toList();
     if (candidates.isEmpty) {
       _heard.clear();
       candidates = byKey.values
-          .where((i) => tracks[i].key != currentKey)
+          .where((i) => identity(tracks[i]) != currentKey)
           .toList();
       if (candidates.isEmpty) {
-        _heard.add(tracks[current].key);
+        _heard.add(currentKey!);
         return current;
       }
     }
@@ -52,12 +55,12 @@ class ShuffleCycle {
       roll -= weight;
       if (roll <= 0) {
         final index = candidates[position];
-        _heard.add(tracks[index].key);
+        _heard.add(identity(tracks[index]));
         return index;
       }
     }
     final last = candidates.last;
-    _heard.add(tracks[last].key);
+    _heard.add(identity(tracks[last]));
     return last;
   }
 }

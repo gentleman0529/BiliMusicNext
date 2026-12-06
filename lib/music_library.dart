@@ -55,6 +55,7 @@ class LibraryData {
     this.playlists = const [],
     this.playCounts = const {},
     this.lastPlayed = const {},
+    this.alternateSources = const {},
   });
 
   factory LibraryData.decode(String input) {
@@ -76,6 +77,9 @@ class LibraryData {
         ],
         playCounts: _counters(map['playCounts']),
         lastPlayed: _counters(map['lastPlayed']),
+        alternateSources: object(map['alternateSources']).map(
+          (key, value) => MapEntry(key, string(value)),
+        )..removeWhere((key, value) => value.isEmpty || key == value),
       );
     }
     if (![
@@ -110,6 +114,7 @@ class LibraryData {
   final List<NamedPlaylist> playlists;
   final Map<String, int> playCounts;
   final Map<String, int> lastPlayed;
+  final Map<String, String> alternateSources;
 
   String encode() => jsonEncode({
     'format': 'android-music-library',
@@ -120,6 +125,7 @@ class LibraryData {
     'playlists': playlists,
     'playCounts': playCounts,
     'lastPlayed': lastPlayed,
+    'alternateSources': alternateSources,
   });
 
   static Object? _unpack(Object? raw) => raw is String ? jsonDecode(raw) : raw;
@@ -174,6 +180,7 @@ class MusicLibrary extends ChangeNotifier {
     List<NamedPlaylist>? playlists,
     Map<String, int>? playCounts,
     Map<String, int>? lastPlayed,
+    Map<String, String>? alternateSources,
   }) {
     _data = LibraryData(
       favorites: favorites ?? _data.favorites,
@@ -182,6 +189,7 @@ class MusicLibrary extends ChangeNotifier {
       playlists: playlists ?? _data.playlists,
       playCounts: playCounts ?? _data.playCounts,
       lastPlayed: lastPlayed ?? _data.lastPlayed,
+      alternateSources: alternateSources ?? _data.alternateSources,
     );
     final encoded = _data.encode();
     final saved = _write(() => preferences.setString(_dataKey, encoded));
@@ -190,6 +198,27 @@ class MusicLibrary extends ChangeNotifier {
   }
 
   bool isFavorite(Track track) => _data.favorites.any(track.matches);
+
+  String sourceKey(Track track) =>
+      _data.alternateSources[track.key] ?? track.key;
+
+  Future<void> linkSources(Track preferred, Track alternate) {
+    final links = Map.of(_data.alternateSources);
+    links.removeWhere(
+      (key, value) =>
+          key == alternate.key ||
+          value == alternate.key ||
+          key == preferred.key ||
+          value == preferred.key,
+    );
+    links[alternate.key] = preferred.key;
+    return update(alternateSources: links);
+  }
+
+  Future<void> unlinkSource(Track track) => update(
+    alternateSources: Map.of(_data.alternateSources)
+      ..removeWhere((key, value) => key == track.key || value == track.key),
+  );
 
   Future<void> toggleFavorite(Track track) {
     if (isFavorite(track)) {
@@ -229,6 +258,56 @@ class MusicLibrary extends ChangeNotifier {
           ..._data.playlists,
         ],
       );
+
+  Future<int> fileTracks(
+    List<Track> tracks, {
+    required String? targetId,
+    String? sourceId,
+    bool move = false,
+  }) async {
+    final playlists = _data.playlists;
+    final target = playlists.where((item) => item.id == targetId).firstOrNull;
+    if (targetId != null && target == null) return 0;
+    final destination = target?.tracks ?? _data.favorites;
+    var requested = tracks;
+    List<Track>? remaining;
+    if (move) {
+      if (sourceId == targetId) return 0;
+      final source = sourceId == null
+          ? _data.favorites
+          : playlists.where((item) => item.id == sourceId).firstOrNull?.tracks;
+      if (source == null) return 0;
+      final keys = tracks.map((track) => track.key).toSet();
+      requested = source.where((track) => keys.contains(track.key)).toList();
+      if (requested.isEmpty) return 0;
+      remaining = source.where((track) => !keys.contains(track.key)).toList();
+    }
+    final additions = <Track>[];
+    for (final track in requested) {
+      bool duplicate(Track existing) =>
+          move ? existing.key == track.key : track.matches(existing);
+      if (!destination.any(duplicate) && !additions.any(duplicate)) {
+        additions.add(track);
+      }
+    }
+    if (additions.isEmpty && !move) return 0;
+    final combined = [...additions, ...destination];
+    await update(
+      favorites: targetId == null
+          ? combined
+          : (sourceId == null ? remaining : null),
+      playlists: [
+        for (final item in playlists)
+          if (item.id == targetId)
+            NamedPlaylist(item.id, item.name, combined)
+          else if (move && item.id == sourceId)
+            NamedPlaylist(item.id, item.name, remaining!)
+          else
+            item,
+      ],
+    );
+    return move ? requested.length : additions.length;
+  }
 
   Future<int> mergeRemotePlaylist(
     String id,
@@ -317,5 +396,6 @@ class MusicLibrary extends ChangeNotifier {
     playlists: backup.playlists,
     playCounts: backup.playCounts,
     lastPlayed: backup.lastPlayed,
+    alternateSources: backup.alternateSources,
   );
 }

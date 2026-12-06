@@ -1,28 +1,28 @@
 <FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent" android:layout_height="match_parent"
     android:background="@drawable/widget_surface" android:clipToOutline="true">
-    <ImageView android:id="@+id/widget_texture" android:layout_width="match_parent"
-        android:layout_height="match_parent" android:scaleType="centerCrop"
+    <FrameLayout android:id="@+id/widget_tint" android:layout_width="match_parent"
+        android:layout_height="match_parent"
         android:importantForAccessibility="no"/>
     <LinearLayout android:layout_width="match_parent" android:layout_height="match_parent"
         android:orientation="horizontal" android:gravity="center_vertical"
         android:paddingStart="10dp" android:paddingEnd="10dp">
-        <ImageView android:id="@+id/widget_cover" android:layout_width="62dp"
-            android:layout_height="62dp"
+        <ImageView android:id="@+id/widget_cover" android:layout_width="86dp"
+            android:layout_height="86dp"
             android:src="@drawable/ic_widget_vinyl" android:scaleType="fitCenter"
             android:importantForAccessibility="no"/>
         <LinearLayout android:layout_width="0dp" android:layout_weight="1"
-            android:layout_height="wrap_content" android:layout_marginStart="10dp"
+            android:layout_height="wrap_content" android:layout_marginStart="14dp"
             android:orientation="vertical">
             <LinearLayout android:id="@+id/widget_open" android:layout_width="match_parent"
                 android:layout_height="wrap_content" android:orientation="vertical">
                 <TextView android:id="@+id/widget_title" android:layout_width="match_parent"
                     android:layout_height="wrap_content" android:text="Music"
-                    android:textSize="15sp" android:textStyle="bold" android:textColor="#FFFDFC"
+                    android:textSize="16sp" android:textStyle="bold" android:textColor="#FFFDFC"
                     android:maxLines="1" android:ellipsize="end"/>
                 <TextView android:id="@+id/widget_author" android:layout_width="match_parent"
                     android:layout_height="wrap_content" android:text="点此打开播放器"
-                    android:textSize="12sp" android:textColor="#DEFFFFFF"
+                    android:textSize="13sp" android:textColor="#DEFFFFFF"
                     android:maxLines="1" android:ellipsize="end"/>
             </LinearLayout>
             <LinearLayout android:layout_width="match_parent" android:layout_height="38dp"

@@ -85,16 +85,22 @@ Future<void> showTrackActions(
   }
 }
 
-Future<void> addTracksToPlaylist(
+Future<bool> addTracksToPlaylist(
   BuildContext context,
   AppModel model,
   List<Track> tracks, {
   String? ignoreId,
+  bool fromFavorites = false,
+  bool move = false,
 }) async {
   final list = model.library.data.playlists.where(
     (playlist) => playlist.id != ignoreId,
   );
-  final target = await showModalBottomSheet<NamedPlaylist>(
+  if (move && fromFavorites && list.isEmpty) {
+    message(context, '请先创建一个目标歌单');
+    return false;
+  }
+  final target = await showModalBottomSheet<({String? id, String name})>(
     context: context,
     showDragHandle: true,
     useSafeArea: true,
@@ -102,38 +108,59 @@ Future<void> addTracksToPlaylist(
       child: ListView(
         shrinkWrap: true,
         children: [
-          ListTile(
-            leading: const Icon(Icons.playlist_add_rounded),
-            title: const Text('新建歌单'),
-            onTap: () => Navigator.pop(sheet, const NamedPlaylist('', '', [])),
-          ),
+          if (move)
+            const ListTile(
+              title: Text('批量转移'),
+              subtitle: Text('选择目标歌单，所选歌曲将从当前歌单移出'),
+            )
+          else
+            ListTile(
+              leading: const Icon(Icons.playlist_add_rounded),
+              title: const Text('新建歌单'),
+              onTap: () => Navigator.pop(sheet, (id: '', name: '')),
+            ),
+          if (!fromFavorites)
+            ListTile(
+              leading: const Icon(Icons.favorite_border_rounded),
+              title: const Text('我喜欢的音乐'),
+              onTap: () => Navigator.pop(sheet, (id: null, name: '我喜欢的音乐')),
+            ),
           for (final playlist in list)
             ListTile(
               leading: const Icon(Icons.queue_music_rounded),
               title: Text(playlist.name),
-              onTap: () => Navigator.pop(sheet, playlist),
+              onTap: () =>
+                  Navigator.pop(sheet, (id: playlist.id, name: playlist.name)),
             ),
         ],
       ),
     ),
   );
-  if (target == null || !context.mounted) return;
-  if (target.id.isEmpty) {
+  if (target == null || !context.mounted) return false;
+  if (target.id == '') {
     final name = await textPrompt(context, '新建歌单', '歌单名称');
-    if (name != null) await model.library.addPlaylist(name, tracks: tracks);
-    return;
+    if (name == null) return false;
+    await model.library.addPlaylist(name, tracks: tracks);
+    return true;
   }
-  final updated = model.library.data.playlists
-      .where((item) => item.id == target.id)
-      .firstOrNull;
-  if (updated == null) return;
-  final combined = List.of(updated.tracks);
-  for (final track in tracks) {
-    if (!combined.any(track.matches)) combined.add(track);
+  try {
+    final count = await model.library.fileTracks(
+      tracks,
+      targetId: target.id,
+      sourceId: ignoreId,
+      move: move,
+    );
+    if (move && context.mounted) {
+      message(
+        context,
+        count > 0 ? '已转移 $count 首到「${target.name}」' : '没有可转移的歌曲',
+      );
+    }
+    return count > 0;
+  } catch (error) {
+    if (context.mounted) message(context, '无法保存歌单：$error');
+    return false;
   }
-  await model.library.savePlaylist(
-    NamedPlaylist(updated.id, updated.name, combined),
-  );
 }
 
 Future<void> _showParts(
@@ -897,8 +924,14 @@ class SettingsScreen extends StatelessWidget {
       children: [
         const _Group('账号'),
         ListTile(
-          leading: const Icon(Icons.account_circle_outlined),
-          title: Text(model.api.sessionCookie.isEmpty ? '登录 B 站' : 'B 站账号'),
+          leading: _BiliAvatar(profile: model.biliProfile, size: 42),
+          title: Text(
+            model.biliProfile?.name.isNotEmpty == true
+                ? model.biliProfile!.name
+                : model.api.sessionCookie.isEmpty
+                ? '登录 B 站'
+                : 'B 站账号',
+          ),
           subtitle: Text(
             model.api.sessionCookie.isEmpty ? '用哔哩哔哩客户端扫码' : '查看账号或退出登录',
           ),
@@ -1062,6 +1095,31 @@ class _Group extends StatelessWidget {
   );
 }
 
+class _BiliAvatar extends StatelessWidget {
+  const _BiliAvatar({this.profile, required this.size});
+  final BiliProfile? profile;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final avatar = Uri.tryParse(profile?.avatar ?? '');
+    final placeholder = Icon(Icons.account_circle_outlined, size: size);
+    if (avatar == null || avatar.scheme != 'https' || avatar.host.isEmpty) {
+      return placeholder;
+    }
+    return ClipOval(
+      child: Image.network(
+        avatar.toString(),
+        width: size,
+        height: size,
+        fit: BoxFit.cover,
+        headers: const {'Referer': BiliClient.referer},
+        errorBuilder: (_, _, _) => placeholder,
+      ),
+    );
+  }
+}
+
 class BiliLoginScreen extends StatefulWidget {
   const BiliLoginScreen({
     super.key,
@@ -1078,7 +1136,7 @@ class _LoginScreenState extends State<BiliLoginScreen> {
   Timer? timer;
   String address = '';
   String hint = '正在获取二维码…';
-  String? account;
+  BiliProfile? account;
   int generation = 0;
 
   @override
@@ -1096,10 +1154,10 @@ class _LoginScreenState extends State<BiliLoginScreen> {
     });
     try {
       if (widget.model.api.sessionCookie.isNotEmpty) {
-        final info = await widget.model.api.account();
+        final profile = await widget.model.refreshBiliProfile();
         if (!mounted || generation != request) return;
-        if (info['isLogin'] == true) {
-          setState(() => account = string(info['uname']));
+        if (profile != null) {
+          setState(() => account = profile);
           return;
         }
         await widget.model.storeSession('');
@@ -1127,8 +1185,14 @@ class _LoginScreenState extends State<BiliLoginScreen> {
         switch (result.code) {
           case 0:
             await widget.model.storeSession(result.cookie);
-            if (!mounted) return;
+            if (!mounted || generation != request) return;
             if (widget.closeAfterLogin) {
+              unawaited(
+                widget.model.refreshBiliProfile().then<void>(
+                  (_) {},
+                  onError: (Object _) {},
+                ),
+              );
               Navigator.pop(context);
             } else {
               unawaited(_start());
@@ -1167,9 +1231,12 @@ class _LoginScreenState extends State<BiliLoginScreen> {
             mainAxisSize: MainAxisSize.min,
             children: [
               if (account != null) ...[
-                const Icon(Icons.verified_user_outlined, size: 52),
+                _BiliAvatar(profile: account, size: 76),
                 const SizedBox(height: 12),
-                Text(account!, style: Theme.of(context).textTheme.titleLarge),
+                Text(
+                  account!.name.isEmpty ? 'B 站账号' : account!.name,
+                  style: Theme.of(context).textTheme.titleLarge,
+                ),
                 TextButton(
                   onPressed: () async {
                     await widget.model.storeSession('');
