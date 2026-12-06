@@ -221,16 +221,25 @@ class BiliClient {
             author: string(video['author']),
             cover: webUrl(string(video['pic'])),
             seconds: _duration(string(video['duration'])),
+            favoriteCount: parseFavoriteCount(video['favorites']),
           ),
     ];
   }
 
-  Future<List<Track>> pages(String video) async {
+  Future<Map<String, Object?>> _view(String video) {
     final query = video.toLowerCase().startsWith('av')
         ? {'aid': video.substring(2)}
         : {'bvid': video};
-    final view = await _get('/x/web-interface/view', query: query);
+    return _get('/x/web-interface/view', query: query);
+  }
+
+  Future<int?> favoriteCount(String video) async =>
+      parseFavoriteCount(object((await _view(video))['stat'])['favorite']);
+
+  Future<List<Track>> pages(String video) async {
+    final view = await _view(video);
     final sections = array(view['pages']).map(object).toList();
+    final favorites = parseFavoriteCount(object(view['stat'])['favorite']);
     return [
       for (final section in sections)
         Track(
@@ -243,6 +252,7 @@ class BiliClient {
           author: string(object(view['owner'])['name']),
           cover: webUrl(string(view['pic'])),
           seconds: number(section['duration']),
+          favoriteCount: favorites,
         ),
     ];
   }
@@ -260,6 +270,7 @@ class BiliClient {
       author: first.author,
       cover: first.cover,
       seconds: first.seconds,
+      favoriteCount: first.favoriteCount ?? track.favoriteCount,
     );
   }
 

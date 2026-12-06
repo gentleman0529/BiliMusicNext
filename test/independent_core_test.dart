@@ -88,6 +88,73 @@ class _IdlePlayer implements MusicPlayer {
 }
 
 void main() {
+  testWidgets('搜索显示收藏数，详情显示收藏数和可展开的 B 站评论', (tester) async {
+    var commentRequests = 0;
+    final api = BiliClient(
+      client: MockClient((request) async {
+        if (request.url.path == '/x/v2/reply/wbi/main') commentRequests++;
+        final data = switch (request.url.path) {
+          '/x/frontend/finger/spi' => {},
+          '/x/web-interface/nav' => {
+            'wbi_img': {
+              'img_url':
+                  'https://example.test/01234567890123456789012345678901.png',
+              'sub_url':
+                  'https://example.test/01234567890123456789012345678901.png',
+            },
+          },
+          '/x/web-interface/wbi/search/type' => {
+            'result': [
+              {'bvid': track.video, 'title': track.title, 'favorites': 25000},
+            ],
+          },
+          '/x/web-interface/view' => {
+            'stat': {'favorite': 25000},
+          },
+          '/x/v2/reply/wbi/main' => {
+            'replies': [
+              {
+                'rpid': 1,
+                'member': {'uname': '评论用户'},
+                'content': {'message': '评论内容'},
+              },
+            ],
+            'cursor': {'is_end': true},
+          },
+          _ => throw StateError(request.url.toString()),
+        };
+        return http.Response.bytes(
+          utf8.encode(jsonEncode({'code': 0, 'data': data})),
+          200,
+        );
+      }),
+    );
+    final model = AppModel(
+      _IdlePlayer(track),
+      MusicLibrary(_MemoryPreferences()),
+      api,
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: TrackSearch(model: model)),
+      ),
+    );
+    await tester.enterText(find.byType(EditableText), '歌曲名称');
+    await tester.tap(find.byTooltip('搜索'));
+    await tester.pumpAndSettle();
+    expect(find.text('收藏 2.5万'), findsOneWidget);
+    await tester.tap(find.text(track.title));
+    await tester.pumpAndSettle();
+    expect(find.text('收藏 2.5万'), findsOneWidget);
+    expect(find.text('评论内容'), findsOneWidget);
+    final all = find.text('查看全部评论');
+    await tester.ensureVisible(all);
+    await tester.tap(all);
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('关闭评论'), findsOneWidget);
+    expect(commentRequests, 1);
+  });
+
   testWidgets('歌单多选可批量转移到我喜欢的音乐并保存两边的变化', (tester) async {
     const second = Track(video: 'second', title: '第二首要转移');
     const stays = Track(video: 'stays', title: '保留在原歌单');

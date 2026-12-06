@@ -47,7 +47,7 @@ class MusicApp extends StatelessWidget {
   Widget build(BuildContext context) => ListenableBuilder(
     listenable: model,
     builder: (context, _) => MaterialApp(
-      title: '哔哩 Music Next',
+      title: '哔哩唱片角',
       debugShowCheckedModeBanner: false,
       theme: _theme(Brightness.light),
       darkTheme: _theme(Brightness.dark),

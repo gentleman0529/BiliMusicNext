@@ -305,6 +305,12 @@ class _NowPlayingState extends State<NowPlaying> {
                                       color: colors.onSurfaceVariant,
                                     ),
                                   ),
+                                  if (track != null)
+                                    _FavoriteCount(
+                                      key: ValueKey(track.video),
+                                      track: track,
+                                      api: model.api,
+                                    ),
                                 ],
                               ),
                             ),
@@ -407,19 +413,6 @@ class _NowPlayingState extends State<NowPlaying> {
                           runSpacing: 6,
                           children: [
                             ActionChip(
-                              avatar: const Icon(
-                                Icons.chat_bubble_outline_rounded,
-                              ),
-                              label: const Text('评论'),
-                              onPressed: track == null
-                                  ? null
-                                  : () => _showComments(
-                                      context,
-                                      model.api,
-                                      track,
-                                    ),
-                            ),
-                            ActionChip(
                               avatar: const Icon(Icons.timer_outlined),
                               label: Text(
                                 player.sleepUntil == null ? '定时' : '定时已开',
@@ -442,8 +435,11 @@ class _NowPlayingState extends State<NowPlaying> {
                       child: Center(
                         child: SizedBox(
                           width: width,
-                          child: wide
-                              ? Row(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.stretch,
+                            children: [
+                              if (wide)
+                                Row(
                                   crossAxisAlignment: CrossAxisAlignment.center,
                                   children: [
                                     SizedBox(width: width * .4, child: cover),
@@ -451,13 +447,24 @@ class _NowPlayingState extends State<NowPlaying> {
                                     Expanded(child: controls),
                                   ],
                                 )
-                              : Column(
+                              else
+                                Column(
                                   children: [
                                     cover,
                                     const SizedBox(height: 20),
                                     controls,
                                   ],
                                 ),
+                              if (track != null) ...[
+                                const SizedBox(height: 24),
+                                _CommentPreview(
+                                  key: ValueKey(track.video),
+                                  track: track,
+                                  api: model.api,
+                                ),
+                              ],
+                            ],
+                          ),
                         ),
                       ),
                     );
@@ -470,6 +477,35 @@ class _NowPlayingState extends State<NowPlaying> {
       );
     },
   );
+}
+
+class _FavoriteCount extends StatefulWidget {
+  const _FavoriteCount({super.key, required this.track, required this.api});
+  final Track track;
+  final BiliClient api;
+
+  @override
+  State<_FavoriteCount> createState() => _FavoriteCountState();
+}
+
+class _FavoriteCountState extends State<_FavoriteCount> {
+  late final request = widget.api.favoriteCount(widget.track.video);
+
+  @override
+  Widget build(BuildContext context) {
+    Widget label(int count) => Text(
+      favoriteCountLabel(count),
+      style: Theme.of(context).textTheme.labelMedium,
+    );
+    if (widget.track.favoriteCount case final count?) return label(count);
+    return FutureBuilder<int?>(
+      future: request,
+      builder: (_, state) {
+        final count = state.data;
+        return count == null ? const SizedBox.shrink() : label(count);
+      },
+    );
+  }
 }
 
 class _Progress extends StatelessWidget {
@@ -607,22 +643,83 @@ Future<void> _showSleep(BuildContext context, MusicPlayer player) =>
       ),
     );
 
-Future<void> _showComments(BuildContext context, BiliClient api, Track track) =>
-    showModalBottomSheet<void>(
-      context: context,
-      isScrollControlled: true,
-      useSafeArea: true,
-      showDragHandle: true,
-      builder: (sheet) => SizedBox(
-        height: MediaQuery.sizeOf(sheet).height * .72,
-        child: _Comments(api: api, track: track),
+class _CommentPreview extends StatelessWidget {
+  const _CommentPreview({super.key, required this.track, required this.api});
+  final Track track;
+  final BiliClient api;
+
+  @override
+  Widget build(BuildContext context) => Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    children: [
+      Text('B 站评论', style: Theme.of(context).textTheme.titleMedium),
+      _AsyncList<CommentBatch>(
+        fetch: () => api.comments(track),
+        buildRows: (page) {
+          final preview = page.rows.where((row) => row.body.trim().isNotEmpty);
+          if (preview.isEmpty && page.next.isEmpty) {
+            return const Padding(
+              padding: EdgeInsets.only(top: 12),
+              child: Text('暂无评论'),
+            );
+          }
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              for (final row in preview.take(2))
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(
+                    row.user,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  subtitle: Text(
+                    row.body,
+                    maxLines: 3,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              Align(
+                alignment: Alignment.centerLeft,
+                child: TextButton(
+                  onPressed: () => _showComments(context, api, track, page),
+                  child: const Text('查看全部评论'),
+                ),
+              ),
+            ],
+          );
+        },
       ),
-    );
+    ],
+  );
+}
+
+Future<void> _showComments(
+  BuildContext context,
+  BiliClient api,
+  Track track,
+  CommentBatch firstPage,
+) => showModalBottomSheet<void>(
+  context: context,
+  isScrollControlled: true,
+  useSafeArea: true,
+  showDragHandle: true,
+  builder: (sheet) => SizedBox(
+    height: MediaQuery.sizeOf(sheet).height * .72,
+    child: _Comments(api: api, track: track, firstPage: firstPage),
+  ),
+);
 
 class _Comments extends StatefulWidget {
-  const _Comments({required this.api, required this.track});
+  const _Comments({
+    required this.api,
+    required this.track,
+    required this.firstPage,
+  });
   final BiliClient api;
   final Track track;
+  final CommentBatch firstPage;
   @override
   State<_Comments> createState() => _CommentsState();
 }
@@ -637,7 +734,15 @@ class _CommentsState extends State<_Comments> {
   @override
   void initState() {
     super.initState();
-    unawaited(_load());
+    _append(widget.firstPage);
+  }
+
+  void _append(CommentBatch batch) {
+    for (final item in batch.rows) {
+      if (item.id.isNotEmpty && item.body.isNotEmpty) rows[item.id] = item;
+    }
+    loadedOffsets.add(offset);
+    offset = loadedOffsets.contains(batch.next) ? '' : batch.next;
   }
 
   Future<void> _load() async {
@@ -649,13 +754,7 @@ class _CommentsState extends State<_Comments> {
     try {
       final batch = await widget.api.comments(widget.track, offset: offset);
       if (!mounted) return;
-      setState(() {
-        for (final item in batch.rows) {
-          if (item.id.isNotEmpty && item.body.isNotEmpty) rows[item.id] = item;
-        }
-        loadedOffsets.add(offset);
-        offset = loadedOffsets.contains(batch.next) ? '' : batch.next;
-      });
+      setState(() => _append(batch));
     } catch (failure) {
       if (mounted) setState(() => error = failure.toString());
     } finally {

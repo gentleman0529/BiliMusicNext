@@ -7,6 +7,7 @@ class Track {
     this.cover = '',
     this.seconds = 0,
     this.aid = 0,
+    this.favoriteCount,
   });
 
   factory Track.fromJson(Map<String, Object?> json) {
@@ -26,6 +27,7 @@ class Track {
       cover: webUrl(string(json['cover'] ?? json['coverUrl'])),
       seconds: number(json['seconds'] ?? json['duration']),
       aid: number(json['aid']),
+      favoriteCount: parseFavoriteCount(json['favoriteCount']),
     );
   }
 
@@ -36,6 +38,7 @@ class Track {
   final String cover;
   final int seconds;
   final int aid;
+  final int? favoriteCount;
 
   String get key => part.isEmpty ? video : '$video/$part';
   bool matches(Track other) =>
@@ -50,6 +53,7 @@ class Track {
     'cover': cover,
     'seconds': seconds,
     'aid': aid,
+    if (favoriteCount != null) 'favoriteCount': favoriteCount,
   };
 }
 
@@ -61,6 +65,11 @@ List<Object?> array(Object? value) => value is List ? value : const [];
 String string(Object? value) => value?.toString() ?? '';
 
 int number(Object? value) => int.tryParse(string(value)) ?? 0;
+
+int? parseFavoriteCount(Object? value) {
+  final count = int.tryParse(string(value));
+  return count == null || count < 0 ? null : count;
+}
 
 String webUrl(String url) {
   if (url.startsWith('//')) return 'https:$url';

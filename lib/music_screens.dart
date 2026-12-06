@@ -128,6 +128,14 @@ String timeLabel(int seconds) {
   return '${seconds ~/ 60}:$remainder';
 }
 
+String favoriteCountLabel(int count) {
+  if (count >= 100000000) {
+    return '收藏 ${(count / 100000000).toStringAsFixed(1)}亿';
+  }
+  if (count >= 10000) return '收藏 ${(count / 10000).toStringAsFixed(1)}万';
+  return '收藏 $count';
+}
+
 Future<void> openTrack(
   BuildContext context,
   AppModel model,
@@ -1048,6 +1056,7 @@ class _TrackSearchState extends State<TrackSearch> {
                 itemBuilder: (context, index) => SongRow(
                   track: results[index],
                   index: index,
+                  showFavoriteCount: true,
                   onActions: () =>
                       showTrackActions(context, widget.model, results[index]),
                   onPlay: () => widget.model.player.playTrack(results[index]),
@@ -1122,6 +1131,7 @@ class SongRow extends StatelessWidget {
     required this.onActions,
     this.selected,
     this.onLongPress,
+    this.showFavoriteCount = false,
   });
   final Track track;
   final int index;
@@ -1130,6 +1140,7 @@ class SongRow extends StatelessWidget {
   final VoidCallback onActions;
   final VoidCallback? onLongPress;
   final bool? selected;
+  final bool showFavoriteCount;
 
   @override
   Widget build(BuildContext context) {
@@ -1188,6 +1199,13 @@ class SongRow extends StatelessWidget {
                               maxLines: 1,
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(color: colors.onSurfaceVariant),
+                            ),
+                          if (showFavoriteCount && track.favoriteCount != null)
+                            Text(
+                              favoriteCountLabel(track.favoriteCount!),
+                              style: Theme.of(context).textTheme.labelSmall,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
                             ),
                         ],
                       ),
